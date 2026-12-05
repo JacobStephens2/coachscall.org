@@ -245,6 +245,125 @@ function invitationLinks(): void
     });
 }
 
+function invitationAcceptedOnlyForNewAccount(): void
+{
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        $original = include "$dir/admin_users.php";
+        seedLinks("$dir/invites.json", [
+            'bob-invite' => ['email' => ' BOB@example.com '],
+        ]);
+        expectSame(
+            ['status' => EditorAccounts::EDITOR_EXISTS],
+            $accounts->acceptInvitation('bob-invite', 'taken-over', 'taken-over'),
+            'invitation for an existing editor is refused'
+        );
+        expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'existing editor keeps the current password');
+        expectSame(null, $accounts->verifyCredentials($bob, 'taken-over'), 'refused invitation does not set a password');
+        expectSame($original, include "$dir/admin_users.php", 'refused invitation preserves editor records');
+        expectSame(' BOB@example.com ', $accounts->invitedEmail('bob-invite'), 'refused invitation remains');
+    });
+}
+
+function acceptanceDeletesOtherInvitationsForThatEmail(): void
+{
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        $carol = 'carol@example.com';
+        seedEditors($dir, [$alice => 'alice-secret']);
+        seedLinks("$dir/invites.json", [
+            'bob-invite' => ['email' => $bob, 'by' => $alice],
+            'bob-other' => ['email' => ' Bob@Example.com ', 'by' => $alice],
+            'carol-invite' => ['email' => $carol, 'by' => $alice],
+        ]);
+        expectSame(
+            ['status' => EditorAccounts::OK, 'email' => $bob],
+            $accounts->acceptInvitation('bob-invite', 'bob-secret', 'bob-secret'),
+            'new editor accepts one invitation'
+        );
+        expectSame(null, $accounts->invitedEmail('bob-invite'), 'accepted invitation is spent');
+        expectSame(null, $accounts->invitedEmail('bob-other'), 'acceptance deletes every other invitation for that email');
+        expectSame($carol, $accounts->invitedEmail('carol-invite'), 'acceptance keeps another email invitation');
+        expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'accepted editor can sign in');
+        expectSame($alice, $accounts->verifyCredentials($alice, 'alice-secret'), 'acceptance preserves the inviter');
+    });
+}
+
+function removalDeletesInvitationsForThatEmail(): void
+{
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        $carol = 'carol@example.com';
+        seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        seedLinks("$dir/invites.json", [
+            'bob-invite' => ['email' => $bob],
+            'bob-other' => ['email' => ' BOB@example.com '],
+            'carol-invite' => ['email' => $carol],
+            'expired-bob' => ['email' => $bob, 'expires' => time() - 10],
+        ]);
+        seedLinks("$dir/reset.json", ['reset-bob' => ['email' => $bob]]);
+        expectSame(EditorAccounts::SELF_REMOVAL, $accounts->remove($alice, $alice)['status'], 'self removal is rejected');
+        expectSame($bob, $accounts->invitedEmail('bob-invite'), 'rejected removal keeps invitations');
+        expectSame(
+            ['status' => EditorAccounts::OK, 'email' => $bob],
+            $accounts->remove($alice, ' BOB@example.com '),
+            'remove editor'
+        );
+        expectSame(null, $accounts->invitedEmail('bob-invite'), 'removal deletes that email invitation');
+        expectSame(null, $accounts->invitedEmail('bob-other'), 'removal deletes every invitation for that email');
+        expectSame($carol, $accounts->invitedEmail('carol-invite'), 'removal keeps another email invitation');
+        expectSame(true, $accounts->hasResetLink('reset-bob'), 'removal keeps password reset links');
+        $remaining = [];
+        foreach (json_decode(file_get_contents("$dir/invites.json"), true, 512, JSON_THROW_ON_ERROR) as $entry) {
+            $remaining[] = $entry['email'];
+        }
+        expectSame([$carol], $remaining, 'removal deletes expired invitations for that email too');
+        expectSame(EditorAccounts::ONLY_EDITOR, $accounts->remove($carol, $alice)['status'], 'last editor is protected');
+        expectSame($carol, $accounts->invitedEmail('carol-invite'), 'rejected removal still keeps the other invitation');
+    });
+}
+
+function removalKeepsTheEditorWhenInvitationsCannotBeDeleted(): void
+{
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        seedLinks("$dir/invites.json", [
+            'bob-invite' => ['email' => $bob],
+            'bob-other' => ['email' => ' BOB@example.com '],
+        ]);
+        chmod("$dir/invites.json", 0000);
+        try {
+            $removed = $accounts->remove($alice, $bob);
+        } finally {
+            chmod("$dir/invites.json", 0644);
+        }
+        if ($removed['status'] === EditorAccounts::OK) {
+            expectSame(null, $accounts->invitedEmail('bob-invite'), 'successful removal leaves no invitation');
+            expectSame(null, $accounts->verifyCredentials($bob, 'bob-secret'), 'successful removal leaves no editor');
+        } else {
+            expectSame($bob, $accounts->invitedEmail('bob-invite'), 'failed removal keeps the invitation');
+            expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'failed removal keeps the editor');
+        }
+    });
+
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        file_put_contents("$dir/invites.json", 'true');
+        $removed = $accounts->remove($alice, $bob);
+        if ($removed['status'] !== EditorAccounts::OK) {
+            expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'failed removal does not delete the editor');
+        }
+    });
+}
+
 /**
  * @param list<list<string>> $arguments One list of arguments per PHP worker.
  * @return list<array> Outcomes returned by the workers in start order.
@@ -434,6 +553,10 @@ legacyAccountMigration();
 echo "PASS editor removal, password change, and legacy migration\n";
 passwordResetLinks();
 invitationLinks();
+invitationAcceptedOnlyForNewAccount();
+acceptanceDeletesOtherInvitationsForThatEmail();
+removalDeletesInvitationsForThatEmail();
+removalKeepsTheEditorWhenInvitationsCannotBeDeleted();
 echo "PASS reset and invitation validation, delivery, and redemption\n";
 waitingWritersReadFreshState();
 concurrentWritersPreserveUnrelatedEntries();

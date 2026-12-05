@@ -197,6 +197,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             EditorAccounts::INVALID_LINK => 'This invite link is invalid or has expired. Ask for a new invite.',
             EditorAccounts::PASSWORD_TOO_SHORT => "Password must be at least $minPasswordLength characters.",
             EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
+            EditorAccounts::EDITOR_EXISTS => 'An editor account already exists. Please sign in.',
             EditorAccounts::SAVE_FAILED => 'Could not create your account.',
         };
 

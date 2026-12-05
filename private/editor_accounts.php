@@ -82,15 +82,29 @@ final class EditorAccounts
         $email = self::normalizeEmail($email);
         $status = self::removalError($this->readUsers(), $actorEmail, $email);
         if ($status === null) {
-            $status = $this->updateAccounts(function (array &$users) use ($actorEmail, $email): string {
-                $error = self::removalError($users, $actorEmail, $email);
-                if ($error !== null) {
-                    return $error;
+            // Invitation lock before the account lock, same as redemption, so acceptance cannot recreate a removed editor.
+            $status = $this->withLock($this->invitesPath, function () use ($actorEmail, $email): string {
+                $status = self::removalError($this->readUsers(), $actorEmail, $email);
+                if ($status !== null) {
+                    return $status;
                 }
-                unset($users[$email]);
-                return self::OK;
+                if (!$this->deleteInvitations($email)) {
+                    return self::SAVE_FAILED;
+                }
+                $status = $this->updateAccounts(function (array &$users) use ($actorEmail, $email): string {
+                    $error = self::removalError($users, $actorEmail, $email);
+                    if ($error !== null) {
+                        return $error;
+                    }
+                    unset($users[$email]);
+                    return self::OK;
+                });
+                if ($status === self::SAVE_FAILED) {
+                    return self::removalError($this->readUsers(), $actorEmail, $email) ?? self::SAVE_FAILED;
+                }
+                return $status;
             });
-            if ($status === self::SAVE_FAILED) {
+            if ($status === null) {
                 $status = self::removalError($this->readUsers(), $actorEmail, $email) ?? self::SAVE_FAILED;
             }
         }
@@ -219,9 +233,15 @@ final class EditorAccounts
             if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 return self::SAVE_FAILED;
             }
+            if (isset($users[$email])) {
+                return self::EDITOR_EXISTS;
+            }
             $users[$email] = ['hash' => $hash, 'created' => time()];
             return self::OK;
-        });
+        }, deleteEveryLinkForEmail: true);
+        if ($status === self::EDITOR_EXISTS) {
+            return ['status' => self::EDITOR_EXISTS];
+        }
         return $status === self::OK
             ? ['status' => self::OK, 'email' => $email]
             : ['status' => self::SAVE_FAILED];
@@ -382,14 +402,17 @@ final class EditorAccounts
         return $json !== false && atomic_write($path, $json);
     }
 
-    /** Hold the link lock through the account update and consumption of the link. */
-    private function redeemLink(string $path, string $token, callable $change): string
+    /**
+     * Hold the link lock through the account update and consumption of the link.
+     * When $deleteEveryLinkForEmail is true, success also deletes every other stored link for that email.
+     */
+    private function redeemLink(string $path, string $token, callable $change, bool $deleteEveryLinkForEmail = false): string
     {
         $key = hash('sha256', $token);
-        $status = $this->withLock($path, function () use ($path, $key, $change): string {
+        $status = $this->withLock($path, function () use ($path, $key, $change, $deleteEveryLinkForEmail): string {
             $links = $this->readLinks($path);
             $entry = self::liveLink($links, $key);
-            if ($entry === null) {
+            if ($entry === null || !is_array($links)) {
                 return self::INVALID_LINK;
             }
             $status = $this->updateAccounts(function (array &$users) use ($change, $entry): string {
@@ -398,10 +421,44 @@ final class EditorAccounts
             if ($status !== self::OK) {
                 return $status;
             }
-            unset($links[$key]);
+            $email = self::normalizeEmail((string)($entry['email'] ?? ''));
+            foreach ($links as $linkKey => $link) {
+                if ($linkKey === $key || ($deleteEveryLinkForEmail && self::invitationForEmail($link, $email))) {
+                    unset($links[$linkKey]);
+                }
+            }
             return $this->saveLinks($path, $links) ? self::OK : self::SAVE_FAILED;
         });
         return $status ?? self::SAVE_FAILED;
+    }
+
+    /** Drop every invitation for an email. Caller holds the invitation lock. */
+    private function deleteInvitations(string $email): bool
+    {
+        clearstatcache(true, $this->invitesPath);
+        if (!file_exists($this->invitesPath)) {
+            return true;
+        }
+        if (!is_readable($this->invitesPath)) {
+            return false;
+        }
+        $links = $this->readLinks($this->invitesPath);
+        if (!is_array($links)) {
+            return false;
+        }
+        $changed = false;
+        foreach ($links as $key => $link) {
+            if (self::invitationForEmail($link, $email)) {
+                unset($links[$key]);
+                $changed = true;
+            }
+        }
+        return !$changed || $this->saveLinks($this->invitesPath, $links);
+    }
+
+    private static function invitationForEmail(mixed $link, string $email): bool
+    {
+        return is_array($link) && self::normalizeEmail((string)($link['email'] ?? '')) === $email;
     }
 
     /** The sibling lock stays in place when the data file is replaced by rename. */
