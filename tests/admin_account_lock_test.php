@@ -98,11 +98,14 @@ function removalAndPasswordChange(): void
         $alice = 'alice@example.com';
         $bob = 'bob@example.com';
         seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        $usersPath = "$dir/admin_users.php";
+        $original = include $usersPath;
         expectSame(EditorAccounts::SELF_REMOVAL, $accounts->remove($alice, ' ALICE@example.com ')['status'], 'self removal is rejected');
         expectSame(EditorAccounts::EDITOR_MISSING, $accounts->remove($alice, 'missing@example.com')['status'], 'missing editor is rejected');
         expectSame(['status' => EditorAccounts::OK, 'email' => $bob], $accounts->remove($alice, ' BOB@example.com '), 'remove returns the canonical email');
         expectSame([$alice], $accounts->editorEmails(), 'removal preserves the other editor');
         expectSame(null, $accounts->verifyCredentials($bob, 'bob-secret'), 'removed editor cannot sign in');
+        expectSame([$alice => $original[$alice]], include $usersPath, 'removal preserves the other editor record');
         expectSame(EditorAccounts::ONLY_EDITOR, $accounts->remove($bob, $alice)['status'], 'last editor is protected');
         expectSame(EditorAccounts::EDITOR_MISSING, $accounts->remove($alice, $bob)['status'], 'missing editor takes precedence over only editor');
 
@@ -117,6 +120,8 @@ function removalAndPasswordChange(): void
         expectSame(EditorAccounts::OK, $accounts->changePassword($alice, 'alice-secret', 'changed-secret', 'changed-secret'), 'change password');
         expectSame($alice, $accounts->verifyCredentials($alice, 'changed-secret'), 'changed password verifies');
         expectSame(null, $accounts->verifyCredentials($alice, 'alice-secret'), 'old password no longer verifies');
+        $stored = include $usersPath;
+        expectSame(111, $stored[$alice]['created'], 'password change preserves the creation timestamp');
     });
 }
 
@@ -134,6 +139,8 @@ function legacyAccountMigration(): void
         expectSame([$email], $accounts->editorEmails(), 'legacy email is migrated in lowercase');
         unlink($legacyPath);
         expectSame($email, $accounts->verifyCredentials($email, 'legacy-password'), 'migrated account works without legacy file');
+        $stored = include "$dir/admin_users.php";
+        expectSame($legacy['hash'], $stored[$email]['hash'], 'migration copies the exact legacy hash');
     });
 }
 
@@ -144,6 +151,8 @@ function passwordResetLinks(): void
         $bob = 'bob@example.com';
         $path = "$dir/reset.json";
         seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        $usersPath = "$dir/admin_users.php";
+        $original = include $usersPath;
         seedLinks($path, [
             'reset-bob' => ['email' => $bob],
             'orphan' => ['email' => 'missing@example.com'],
@@ -177,6 +186,9 @@ function passwordResetLinks(): void
         expectSame($alice, $accounts->verifyCredentials($alice, 'reset-secret'), 'reset password verifies');
         expectSame(null, $accounts->verifyCredentials($alice, 'alice-secret'), 'reset replaces the old password');
         expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'reset preserves other accounts');
+        $stored = include $usersPath;
+        expectSame(111, $stored[$alice]['created'], 'reset preserves the creation timestamp');
+        expectSame($original[$bob], $stored[$bob], 'reset preserves the other editor record');
         expectSame(true, $accounts->hasResetLink('reset-bob'), 'reset preserves other links');
         expectSame(false, $accounts->hasResetLink($token), 'redeemed reset link has no preview');
         expectSame(EditorAccounts::INVALID_LINK, $accounts->redeemReset($token, 'reset-secret', 'reset-secret'), 'redeemed reset link is spent');
@@ -195,6 +207,8 @@ function invitationLinks(): void
         $alice = 'alice@example.com';
         $bob = 'bob@example.com';
         seedEditors($dir, [$alice => 'alice-secret']);
+        $usersPath = "$dir/admin_users.php";
+        $original = include $usersPath;
         seedLinks("$dir/invites.json", [
             'pending' => ['email' => 'carol@example.com'],
             'expired' => ['email' => $bob, 'expires' => time() - 10],
@@ -223,6 +237,8 @@ function invitationLinks(): void
         expectSame([$alice, $bob], $accounts->editorEmails(), 'acceptance preserves account order');
         expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'invited editor can sign in');
         expectSame($alice, $accounts->verifyCredentials($alice, 'alice-secret'), 'acceptance preserves other credentials');
+        $stored = include $usersPath;
+        expectSame($original[$alice], $stored[$alice], 'acceptance preserves the other editor record');
         expectSame('carol@example.com', $accounts->invitedEmail('pending'), 'acceptance preserves other links');
         expectSame(null, $accounts->invitedEmail($token), 'accepted invite has no preview');
         expectSame(EditorAccounts::INVALID_LINK, $accounts->acceptInvitation($token, 'bob-secret', 'bob-secret')['status'], 'accepted invite is spent');

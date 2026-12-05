@@ -18,6 +18,7 @@ require_once $PRIVATE . '/editor_accounts.php';
 
 $pageText = new EditablePageText();
 $accounts = new EditorAccounts();
+$minPasswordLength = EditorAccounts::MIN_PASSWORD_LENGTH;
 
 /* ---------- session ---------- */
 $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
@@ -114,7 +115,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         foreach ($setup['errors'] as $status) {
             $errors[] = match ($status) {
                 EditorAccounts::INVALID_EMAIL => 'Please enter a valid email address.',
-                EditorAccounts::PASSWORD_TOO_SHORT => 'Password must be at least 8 characters.',
+                EditorAccounts::PASSWORD_TOO_SHORT => "Password must be at least $minPasswordLength characters.",
                 EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
                 EditorAccounts::EDITOR_EXISTS => 'An editor account already exists. Please sign in.',
                 EditorAccounts::SAVE_FAILED => 'Could not save the account (file permissions?).',
@@ -175,7 +176,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $errors[] = match ($status) {
             EditorAccounts::INVALID_LINK => 'This reset link is invalid or has expired. Please request a new one.',
-            EditorAccounts::PASSWORD_TOO_SHORT => 'Password must be at least 8 characters.',
+            EditorAccounts::PASSWORD_TOO_SHORT => "Password must be at least $minPasswordLength characters.",
             EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
             EditorAccounts::SAVE_FAILED => 'Could not update the password.',
         };
@@ -194,7 +195,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $errors[] = match ($accepted['status']) {
             EditorAccounts::INVALID_LINK => 'This invite link is invalid or has expired. Ask for a new invite.',
-            EditorAccounts::PASSWORD_TOO_SHORT => 'Password must be at least 8 characters.',
+            EditorAccounts::PASSWORD_TOO_SHORT => "Password must be at least $minPasswordLength characters.",
             EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
             EditorAccounts::SAVE_FAILED => 'Could not create your account.',
         };
@@ -254,7 +255,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $errors[] = match ($status) {
             EditorAccounts::WRONG_PASSWORD => 'Current password is incorrect.',
-            EditorAccounts::PASSWORD_TOO_SHORT => 'New password must be at least 8 characters.',
+            EditorAccounts::PASSWORD_TOO_SHORT => "New password must be at least $minPasswordLength characters.",
             EditorAccounts::PASSWORD_MISMATCH => 'The two new passwords do not match.',
             EditorAccounts::SAVE_FAILED => 'Could not update the password.',
         };
@@ -346,10 +347,10 @@ $submitted = $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save' ? ($_PO
         <input type="hidden" name="action" value="setup">
         <label class="fld"><span class="lab">Email</span>
           <input type="email" name="email" required autocomplete="username" value="<?= e((string)($_POST['email'] ?? '')) ?>"></label>
-        <label class="fld"><span class="lab">Password <span class="help">(at least 8 characters)</span></span>
-          <input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+        <label class="fld"><span class="lab">Password <span class="help">(at least <?= $minPasswordLength ?> characters)</span></span>
+          <input type="password" name="password" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
         <label class="fld"><span class="lab">Confirm password</span>
-          <input type="password" name="password2" required minlength="8" autocomplete="new-password"></label>
+          <input type="password" name="password2" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
         <button class="btn" type="submit">Create account</button>
       </form>
     </div>
@@ -367,10 +368,10 @@ $submitted = $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save' ? ($_PO
         <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
         <input type="hidden" name="action" value="invite_accept">
         <input type="hidden" name="token" value="<?= e($inviteToken) ?>">
-        <label class="fld"><span class="lab">Password <span class="help">(at least 8 characters)</span></span>
-          <input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+        <label class="fld"><span class="lab">Password <span class="help">(at least <?= $minPasswordLength ?> characters)</span></span>
+          <input type="password" name="password" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
         <label class="fld"><span class="lab">Confirm password</span>
-          <input type="password" name="password2" required minlength="8" autocomplete="new-password"></label>
+          <input type="password" name="password2" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
         <button class="btn" type="submit">Create my account</button>
       </form>
     </div>
@@ -387,10 +388,10 @@ $submitted = $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save' ? ($_PO
         <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
         <input type="hidden" name="action" value="reset_save">
         <input type="hidden" name="token" value="<?= e($resetToken) ?>">
-        <label class="fld"><span class="lab">New password <span class="help">(at least 8 characters)</span></span>
-          <input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+        <label class="fld"><span class="lab">New password <span class="help">(at least <?= $minPasswordLength ?> characters)</span></span>
+          <input type="password" name="password" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
         <label class="fld"><span class="lab">Confirm new password</span>
-          <input type="password" name="password2" required minlength="8" autocomplete="new-password"></label>
+          <input type="password" name="password2" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
         <button class="btn" type="submit">Set new password</button>
       </form>
     </div>
@@ -527,10 +528,10 @@ $submitted = $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save' ? ($_PO
           <input type="hidden" name="action" value="changepw">
           <label class="fld"><span class="lab">Current password</span>
             <input type="password" name="current" required autocomplete="current-password"></label>
-          <label class="fld"><span class="lab">New password <span class="help">(at least 8 characters)</span></span>
-            <input type="password" name="password" required minlength="8" autocomplete="new-password"></label>
+          <label class="fld"><span class="lab">New password <span class="help">(at least <?= $minPasswordLength ?> characters)</span></span>
+            <input type="password" name="password" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
           <label class="fld"><span class="lab">Confirm new password</span>
-            <input type="password" name="password2" required minlength="8" autocomplete="new-password"></label>
+            <input type="password" name="password2" required minlength="<?= $minPasswordLength ?>" autocomplete="new-password"></label>
           <button class="btn ghost" type="submit">Update password</button>
         </form>
       </details>

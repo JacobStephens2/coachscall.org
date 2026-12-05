@@ -6,6 +6,8 @@ require_once __DIR__ . '/atomic_write.php';
 
 final class EditorAccounts
 {
+    public const MIN_PASSWORD_LENGTH = 8;
+
     public const OK = 'ok';
     public const INVALID_EMAIL = 'invalid_email';
     public const PASSWORD_TOO_SHORT = 'password_too_short';
@@ -234,7 +236,7 @@ final class EditorAccounts
     private static function passwordErrors(string $password, string $confirmation): array
     {
         $errors = [];
-        if (strlen($password) < 8) {
+        if (strlen($password) < self::MIN_PASSWORD_LENGTH) {
             $errors[] = self::PASSWORD_TOO_SHORT;
         }
         if ($password !== $confirmation) {

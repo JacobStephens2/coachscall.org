@@ -363,6 +363,36 @@ PHP
     [$status] = request($admin, ['email' => $email, 'password' => $resetPassword] + $login, $cookie);
     expectSame(302, $status, 'reset password signs in');
     echo "PASS reset request, throttling, link precedence, and reset redemption\n";
+
+    $usersPath = "$data/admin_users.php";
+    file_put_contents($usersPath, '<?php return [];');
+    [, $headers, $body] = request($admin);
+    $setupCookie = sessionCookie($headers);
+    $setup = accountForm($body, 'setup');
+
+    $competing = [
+        'competing@example.test' => [
+            'hash' => password_hash('competing-fixture-password', PASSWORD_DEFAULT),
+            'created' => 111,
+        ],
+    ];
+    $replacement = '<?php return ' . var_export($competing, true) . ';';
+    // The route sees an empty snapshot, then setup reads the competing record under the lock.
+    file_put_contents(
+        $usersPath,
+        '<?php atomic_write(__FILE__, ' . var_export($replacement, true) . '); return [];'
+    );
+    [$status, , $body] = request($admin, [
+        'email' => 'another@example.test',
+        'password' => 'another-fixture-password',
+        'password2' => 'another-fixture-password',
+    ] + $setup, $setupCookie);
+
+    expectSame(200, $status, 'competing setup returns a form');
+    accountForm($body, 'login');
+    expectSame('An editor account already exists. Please sign in.', flashText($body, 'err'), 'competing setup message');
+    expectSame($competing, include $usersPath, 'competing editor record is preserved');
+    echo "PASS competing first-editor setup returns to sign-in\n";
 } finally {
     if (is_resource($server)) {
         proc_terminate($server);
