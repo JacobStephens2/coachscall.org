@@ -5,294 +5,38 @@
  * Lets editors change selected page text (see private/content_fields.php).
  * Saved values go to private/data/content.json, read by private/content.php.
  *
- * Accounts (email + hashed password) live in private/data/admin_users.php.
- * The first visit creates the first editor; existing editors can invite more
- * by email. Password-reset and invite tokens are stored hashed, with expiry,
- * in private/data/reset.json and private/data/invites.json.
+ * The first visit creates the first Editor account; existing editors can
+ * invite more by email.
  */
 
 declare(strict_types=1);
 
-require_once dirname(__DIR__) . '/private/atomic_write.php';
+$PRIVATE = dirname(__DIR__) . '/private';
+require_once $PRIVATE . '/content.php';
+require_once $PRIVATE . '/editor_accounts.php';
+@include_once $PRIVATE . '/environment_variables.php';   // DOMAIN + SMTP (invite / reset email)
 
-if (!defined('CC_ADMIN_FUNCTIONS_ONLY')) {
-    $PRIVATE      = dirname(__DIR__) . '/private';
-    $USERS_FILE   = $PRIVATE . '/data/admin_users.php';
-    $OLD_CRED     = $PRIVATE . '/data/admin_credentials.php'; // legacy single-account file (auto-migrated)
-    $RESET_FILE   = $PRIVATE . '/data/reset.json';
-    $INVITES_FILE = $PRIVATE . '/data/invites.json';
-    $RESET_TTL    = 3600;    // 1 hour
-    $INVITE_TTL   = 259200;  // 3 days
+$pageText = new EditablePageText();
+$accounts = new EditorAccounts();
 
-    require_once $PRIVATE . '/content.php';
-    @include_once $PRIVATE . '/environment_variables.php';   // DOMAIN + SMTP (invite / reset email)
+/* ---------- session ---------- */
+$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+session_set_cookie_params([
+    'lifetime' => 0,
+    'path'     => '/admin',
+    'httponly' => true,
+    'samesite' => 'Lax',
+    'secure'   => $https,
+]);
+session_name('cc_admin_sess');
+session_start();
 
-    $pageText = new EditablePageText();
-
-    /* ---------- session ---------- */
-    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path'     => '/admin',
-        'httponly' => true,
-        'samesite' => 'Lax',
-        'secure'   => $https,
-    ]);
-    session_name('cc_admin_sess');
-    session_start();
-
-    $BASEURL = ($https ? 'https' : 'http') . '://'
-             . (defined('DOMAIN') ? DOMAIN : ($_SERVER['HTTP_HOST'] ?? '')) . '/admin/';
-}
+$BASEURL = ($https ? 'https' : 'http') . '://'
+         . (defined('DOMAIN') ? DOMAIN : ($_SERVER['HTTP_HOST'] ?? '')) . '/admin/';
 
 /* ---------- helpers ---------- */
 function e(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
-
-/** Sibling lock whose inode stays put when $path is replaced by rename. */
-function sibling_lock_path(string $path): string
-{
-    return $path . '.lock';
-}
-
-/**
- * Run $fn while this process holds the exclusive lock for $path.
- * The lock file stays in place when $path is published with rename, so the
- * lock does not fall off the old inode. $fn must do its read after entry
- * and its rename before return, and must not lock $path again.
- * Returns $fn's result, or false when the lock cannot be taken.
- */
-function with_exclusive_lock(string $path, callable $fn): mixed
-{
-    $lockPath = sibling_lock_path($path);
-    $fh = @fopen($lockPath, 'c');
-    if ($fh === false) return false;
-    @chmod($lockPath, 0640);
-    if (!@flock($fh, LOCK_EX)) {
-        fclose($fh);
-        return false;
-    }
-    try {
-        return $fn();
-    } finally {
-        @flock($fh, LOCK_UN);
-        fclose($fh);
-    }
-}
-
-/** Include a PHP account file after rename, not a cached copy of the old inode. */
-function fresh_include(string $path): mixed
-{
-    clearstatcache(true, $path);
-    if (function_exists('opcache_invalidate')) {
-        @opcache_invalidate($path, true);
-    }
-    return include $path;
-}
-
-/** Load accounts as [email => ['hash'=>..., 'created'=>...]]; no write. */
-function read_users(string $usersPath, string $oldCredPath): array
-{
-    clearstatcache(true, $usersPath);
-    if (is_readable($usersPath)) {
-        $u = fresh_include($usersPath);
-        if (is_array($u)) return $u;
-    }
-    clearstatcache(true, $oldCredPath);
-    if (is_readable($oldCredPath)) {
-        $c = fresh_include($oldCredPath);
-        if (is_array($c) && isset($c['email'], $c['hash'])) {
-            return [strtolower((string)$c['email']) => ['hash' => $c['hash'], 'created' => time()]];
-        }
-    }
-    return [];
-}
-
-/** Load accounts, persisting a legacy single-account file once. */
-function load_users(string $usersPath, string $oldCredPath): array
-{
-    clearstatcache(true, $usersPath);
-    if (is_readable($usersPath)) {
-        return read_users($usersPath, $oldCredPath);
-    }
-    clearstatcache(true, $oldCredPath);
-    if (!is_readable($oldCredPath)) return [];
-    $loaded = with_exclusive_lock($usersPath, function () use ($usersPath, $oldCredPath) {
-        clearstatcache(true, $usersPath);
-        if (is_readable($usersPath)) return read_users($usersPath, $oldCredPath);
-        $users = read_users($usersPath, $oldCredPath);
-        if ($users !== []) save_users($usersPath, $users);
-        return $users;
-    });
-    return is_array($loaded) ? $loaded : read_users($usersPath, $oldCredPath);
-}
-
-function save_users(string $path, array $users): bool
-{
-    $php = "<?php\n// Content-editor accounts. Not committed to git.\n"
-         . 'return ' . var_export($users, true) . ";\n";
-    return atomic_write($path, $php);
-}
-
-/**
- * Re-read the account file under its lock, apply $change, and rename the
- * replacement into place before the lock is released.
- * $change receives the fresh map and returns the map to save, or null to
- * leave the file untouched. It must change only this action's entries.
- */
-function update_accounts(string $usersPath, string $oldCredPath, callable $change): bool
-{
-    $saved = with_exclusive_lock($usersPath, function () use ($usersPath, $oldCredPath, $change) {
-        $updated = $change(read_users($usersPath, $oldCredPath));
-        if (!is_array($updated)) return false;
-        return save_users($usersPath, $updated);
-    });
-    return $saved === true;
-}
-
-function setup_first_editor(string $usersPath, string $oldCredPath, string $email, string $password): bool
-{
-    $email = strtolower(trim($email));
-    $hash = password_hash($password, PASSWORD_DEFAULT);
-    return update_accounts($usersPath, $oldCredPath, function (array $users) use ($email, $hash) {
-        if ($users !== []) return null;
-        $users[$email] = ['hash' => $hash, 'created' => time()];
-        return $users;
-    });
-}
-
-function remove_editor_account(string $usersPath, string $oldCredPath, string $actorEmail, string $email): bool
-{
-    $actorEmail = strtolower(trim($actorEmail));
-    $email = strtolower(trim($email));
-    return update_accounts($usersPath, $oldCredPath, function (array $users) use ($actorEmail, $email) {
-        if ($email === $actorEmail || !isset($users[$email]) || count($users) <= 1) return null;
-        unset($users[$email]);
-        return $users;
-    });
-}
-
-function change_editor_password(string $usersPath, string $oldCredPath, string $email, string $currentPassword, string $newPassword): bool
-{
-    $email = strtolower(trim($email));
-    $hash = password_hash($newPassword, PASSWORD_DEFAULT);
-    return update_accounts($usersPath, $oldCredPath, function (array $users) use ($email, $currentPassword, $hash) {
-        $current = $users[$email]['hash'] ?? null;
-        if (!is_string($current) || !password_verify($currentPassword, $current)) return null;
-        $users[$email]['hash'] = $hash;
-        return $users;
-    });
-}
-
-/* token maps: { sha256(token) => { email, expires, ... } } — used for reset + invites */
-
-/** @return array<mixed>|null null when the file is not a JSON array */
-function read_token_map(string $path): ?array
-{
-    clearstatcache(true, $path);
-    if (!is_readable($path)) return [];
-    $map = json_decode((string) file_get_contents($path), true) ?: [];
-    return is_array($map) ? $map : null;
-}
-
-function write_token_map(string $path, array $map): bool
-{
-    $json = json_encode($map);
-    if ($json === false) return false;
-    return atomic_write($path, $json);
-}
-
-function pending_add(string $path, string $token, array $data): bool
-{
-    $saved = with_exclusive_lock($path, function () use ($path, $token, $data) {
-        return pending_add_unlocked($path, $token, $data);
-    });
-    return $saved === true;
-}
-/** Caller holds the exclusive lock for $path. */
-function pending_add_unlocked(string $path, string $token, array $data): bool
-{
-    $map = read_token_map($path) ?? [];
-    $now = time();
-    foreach ($map as $k => $v) {                 // prune expired
-        if (!is_array($v) || ($v['expires'] ?? 0) < $now) unset($map[$k]);
-    }
-    $map[hash('sha256', $token)] = $data;
-    return write_token_map($path, $map);
-}
-function pending_lookup(string $path, string $token): ?array
-{
-    if ($token === '') return null;
-    $map = read_token_map($path);
-    if ($map === null) return null;
-    $entry = $map[hash('sha256', $token)] ?? null;
-    return (is_array($entry) && time() < (int)($entry['expires'] ?? 0)) ? $entry : null;
-}
-function pending_remove(string $path, string $token): void
-{
-    with_exclusive_lock($path, function () use ($path, $token) {
-        pending_remove_unlocked($path, $token);
-    });
-}
-/** Caller holds the exclusive lock for $path. */
-function pending_remove_unlocked(string $path, string $token): bool
-{
-    $map = read_token_map($path);
-    if ($map === null) return false;
-    unset($map[hash('sha256', $token)]);
-    return write_token_map($path, $map);
-}
-
-/**
- * Read the token under its lock, re-read and rename the account file under
- * the account lock, then rename the token file before releasing the token
- * lock. The account lock is taken only while the token lock is held.
- * $apply receives the fresh account map and token entry and returns the
- * account map to save, or null to leave both files unchanged.
- */
-function commit_token_account(
-    string $tokenPath,
-    string $token,
-    string $usersPath,
-    string $oldCredPath,
-    callable $apply
-): bool {
-    $saved = with_exclusive_lock($tokenPath, function () use ($tokenPath, $token, $usersPath, $oldCredPath, $apply) {
-        $entry = pending_lookup($tokenPath, $token);
-        if ($entry === null) return false;
-        $wrote = update_accounts($usersPath, $oldCredPath, function (array $users) use ($apply, $entry) {
-            return $apply($users, $entry);
-        });
-        if ($wrote !== true) return false;
-        return pending_remove_unlocked($tokenPath, $token);
-    });
-    return $saved === true;
-}
-
-function save_reset_password(string $usersPath, string $oldCredPath, string $resetPath, string $token, string $newPassword): bool
-{
-    $hash = password_hash($newPassword, PASSWORD_DEFAULT);
-    return commit_token_account($resetPath, $token, $usersPath, $oldCredPath, function (array $users, array $entry) use ($hash) {
-        $email = strtolower(trim((string)($entry['email'] ?? '')));
-        if ($email === '' || !isset($users[$email]) || !is_array($users[$email])) return null;
-        $users[$email]['hash'] = $hash;
-        return $users;
-    });
-}
-
-function accept_editor_invite(string $usersPath, string $oldCredPath, string $invitesPath, string $token, string $password): ?string
-{
-    $hash = password_hash($password, PASSWORD_DEFAULT);
-    $accepted = null;
-    $ok = commit_token_account($invitesPath, $token, $usersPath, $oldCredPath, function (array $users, array $entry) use ($hash, &$accepted) {
-        $email = strtolower(trim((string)($entry['email'] ?? '')));
-        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) return null;
-        $users[$email] = ['hash' => $hash, 'created' => time()];
-        $accepted = $email;
-        return $users;
-    });
-    return $ok ? $accepted : null;
-}
 
 /** Send mail via the site's SMTP settings (same as the contact form). */
 function send_mail(string $to, string $subject, string $body): bool
@@ -341,14 +85,10 @@ function redirect(string $flash = '', string $type = 'ok'): void
     exit;
 }
 
-if (defined('CC_ADMIN_FUNCTIONS_ONLY')) {
-    return;
-}
-
 /* ---------- state ---------- */
-$users      = load_users($USERS_FILE, $OLD_CRED);
-$needsSetup = empty($users);
-$loggedIn   = !empty($_SESSION['cc_admin']) && isset($users[$_SESSION['cc_user'] ?? '']);
+$editors    = $accounts->editorEmails();
+$needsSetup = $editors === [];
+$loggedIn   = !empty($_SESSION['cc_admin']) && in_array($_SESSION['cc_user'] ?? '', $editors, true);
 $user       = $loggedIn ? (string) $_SESSION['cc_user'] : '';
 $action     = $_POST['action'] ?? '';
 $errors     = [];
@@ -360,27 +100,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Your session expired. Please try again.';
 
     } elseif ($action === 'setup' && $needsSetup) {
-        $em = strtolower(trim((string)($_POST['email'] ?? '')));
-        $p  = (string)($_POST['password'] ?? '');
-        $p2 = (string)($_POST['password2'] ?? '');
-        if (!filter_var($em, FILTER_VALIDATE_EMAIL)) $errors[] = 'Please enter a valid email address.';
-        if (strlen($p) < 8) $errors[] = 'Password must be at least 8 characters.';
-        if ($p !== $p2)     $errors[] = 'The two passwords do not match.';
-        if (!$errors) {
-            if (setup_first_editor($USERS_FILE, $OLD_CRED, $em, $p)) {
-                session_regenerate_id(true);
-                $_SESSION['cc_admin'] = true;
-                $_SESSION['cc_user']  = $em;
-                redirect('Editor account created. You are signed in.');
-            }
-            $current = load_users($USERS_FILE, $OLD_CRED);
-            if ($current !== []) {
-                $users = $current;
-                $needsSetup = false;
-                $errors[] = 'An editor account already exists. Please sign in.';
-            } else {
-                $errors[] = 'Could not save the account (file permissions?).';
-            }
+        $setup = $accounts->setup(
+            (string)($_POST['email'] ?? ''),
+            (string)($_POST['password'] ?? ''),
+            (string)($_POST['password2'] ?? '')
+        );
+        if (isset($setup['email'])) {
+            session_regenerate_id(true);
+            $_SESSION['cc_admin'] = true;
+            $_SESSION['cc_user']  = $setup['email'];
+            redirect('Editor account created. You are signed in.');
+        }
+        foreach ($setup['errors'] as $status) {
+            $errors[] = match ($status) {
+                EditorAccounts::INVALID_EMAIL => 'Please enter a valid email address.',
+                EditorAccounts::PASSWORD_TOO_SHORT => 'Password must be at least 8 characters.',
+                EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
+                EditorAccounts::EDITOR_EXISTS => 'An editor account already exists. Please sign in.',
+                EditorAccounts::SAVE_FAILED => 'Could not save the account (file permissions?).',
+            };
+        }
+        if (in_array(EditorAccounts::EDITOR_EXISTS, $setup['errors'], true)) {
+            $needsSetup = false;
         }
 
     } elseif ($action === 'login' && !$needsSetup) {
@@ -389,10 +130,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($fail['n'] >= 5 && ($now - $fail['t']) < 60) {
             $errors[] = 'Too many attempts. Please wait a minute and try again.';
         } else {
-            $em = strtolower(trim((string)($_POST['email'] ?? '')));
-            $p  = (string)($_POST['password'] ?? '');
-            $u  = $users[$em] ?? null;
-            if ($u && password_verify($p, $u['hash'])) {
+            $em = $accounts->verifyCredentials((string)($_POST['email'] ?? ''), (string)($_POST['password'] ?? ''));
+            if ($em !== null) {
                 unset($_SESSION['cc_fail']);
                 session_regenerate_id(true);
                 $_SESSION['cc_admin'] = true;
@@ -411,11 +150,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Please wait a moment before requesting another reset email.';
         } else {
             $_SESSION['cc_reset_t'] = $now;
-            $em = strtolower(trim((string)($_POST['email'] ?? '')));
-            if (isset($users[$em])) {
-                $token = bin2hex(random_bytes(32));
-                pending_add($RESET_FILE, $token, ['email' => $em, 'expires' => $now + $RESET_TTL]);
-                send_mail($em, "Reset your Coach's Call password",
+            $delivery = $accounts->requestReset((string)($_POST['email'] ?? ''));
+            if ($delivery !== null) {
+                $token = $delivery['token'];
+                send_mail($delivery['email'], "Reset your Coach's Call password",
                     "We received a request to reset your Coach's Call content-editor password.\n\n"
                   . "Open this link to choose a new password (it expires in 1 hour):\n{$BASEURL}?reset={$token}\n\n"
                   . "If you didn't request this, you can safely ignore this email.");
@@ -424,61 +162,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
     } elseif ($action === 'reset_save' && !$needsSetup) {
-        $token = (string)($_POST['token'] ?? '');
-        $res   = pending_lookup($RESET_FILE, $token);
-        $p     = (string)($_POST['password'] ?? '');
-        $p2    = (string)($_POST['password2'] ?? '');
-        $em    = $res ? strtolower((string)$res['email']) : '';
-        if (!$res) {
-            $errors[] = 'This reset link is invalid or has expired. Please request a new one.';
-        } elseif (strlen($p) < 8) {
-            $errors[] = 'Password must be at least 8 characters.';
-        } elseif ($p !== $p2) {
-            $errors[] = 'The two passwords do not match.';
-        } else {
-            if (save_reset_password($USERS_FILE, $OLD_CRED, $RESET_FILE, $token, $p)) {
-                unset($_SESSION['cc_fail']);
-                redirect('Your password has been reset. Please sign in.');
-            }
-            $fresh = read_users($USERS_FILE, $OLD_CRED);
-            if (pending_lookup($RESET_FILE, $token) === null || !isset($fresh[$em])) {
-                $errors[] = 'This reset link is invalid or has expired. Please request a new one.';
-            } else {
-                $errors[] = 'Could not update the password.';
-            }
+        $status = $accounts->redeemReset(
+            (string)($_POST['token'] ?? ''),
+            (string)($_POST['password'] ?? ''),
+            (string)($_POST['password2'] ?? '')
+        );
+        if ($status === EditorAccounts::OK) {
+            unset($_SESSION['cc_fail']);
+            redirect('Your password has been reset. Please sign in.');
         }
+        $errors[] = match ($status) {
+            EditorAccounts::INVALID_LINK => 'This reset link is invalid or has expired. Please request a new one.',
+            EditorAccounts::PASSWORD_TOO_SHORT => 'Password must be at least 8 characters.',
+            EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
+            EditorAccounts::SAVE_FAILED => 'Could not update the password.',
+        };
 
     } elseif ($action === 'invite_accept') {
-        $token = (string)($_POST['token'] ?? '');
-        $inv   = pending_lookup($INVITES_FILE, $token);
-        $p     = (string)($_POST['password'] ?? '');
-        $p2    = (string)($_POST['password2'] ?? '');
-        if (!$inv) {
-            $errors[] = 'This invite link is invalid or has expired. Ask for a new invite.';
-        } elseif (strlen($p) < 8) {
-            $errors[] = 'Password must be at least 8 characters.';
-        } elseif ($p !== $p2) {
-            $errors[] = 'The two passwords do not match.';
-        } else {
-            $em = accept_editor_invite($USERS_FILE, $OLD_CRED, $INVITES_FILE, $token, $p);
-            if ($em !== null) {
-                session_regenerate_id(true);
-                $_SESSION['cc_admin'] = true;
-                $_SESSION['cc_user']  = $em;
-                redirect('Welcome! Your editor account is ready.');
-            }
-            $errors[] = 'Could not create your account.';
+        $accepted = $accounts->acceptInvitation(
+            (string)($_POST['token'] ?? ''),
+            (string)($_POST['password'] ?? ''),
+            (string)($_POST['password2'] ?? '')
+        );
+        if ($accepted['status'] === EditorAccounts::OK) {
+            session_regenerate_id(true);
+            $_SESSION['cc_admin'] = true;
+            $_SESSION['cc_user']  = $accepted['email'];
+            redirect('Welcome! Your editor account is ready.');
         }
+        $errors[] = match ($accepted['status']) {
+            EditorAccounts::INVALID_LINK => 'This invite link is invalid or has expired. Ask for a new invite.',
+            EditorAccounts::PASSWORD_TOO_SHORT => 'Password must be at least 8 characters.',
+            EditorAccounts::PASSWORD_MISMATCH => 'The two passwords do not match.',
+            EditorAccounts::SAVE_FAILED => 'Could not create your account.',
+        };
 
     } elseif ($action === 'invite' && $loggedIn) {
-        $em = strtolower(trim((string)($_POST['invite_email'] ?? '')));
-        if (!filter_var($em, FILTER_VALIDATE_EMAIL)) {
+        $delivery = $accounts->createInvitation($user, (string)($_POST['invite_email'] ?? ''));
+        if ($delivery['status'] === EditorAccounts::INVALID_EMAIL) {
             $errors[] = 'Please enter a valid email address to invite.';
-        } elseif (isset($users[$em])) {
-            $errors[] = $em . ' is already an editor.';
+        } elseif ($delivery['status'] === EditorAccounts::EDITOR_EXISTS) {
+            $errors[] = $delivery['email'] . ' is already an editor.';
         } else {
-            $token = bin2hex(random_bytes(32));
-            pending_add($INVITES_FILE, $token, ['email' => $em, 'expires' => time() + $INVITE_TTL, 'by' => $user]);
+            $em = $delivery['email'];
+            $token = $delivery['token'];
             $sent = send_mail($em, "You're invited to edit the Coach's Call website",
                 "{$user} has invited you to help edit the Coach's Call website.\n\n"
               . "Open this link to set your password and start editing (the link expires in 3 days):\n{$BASEURL}?invite={$token}\n\n"
@@ -488,19 +215,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
     } elseif ($action === 'remove_editor' && $loggedIn) {
-        $em = strtolower(trim((string)($_POST['email'] ?? '')));
-        if ($em === $user)            $errors[] = 'You cannot remove your own account.';
-        elseif (!isset($users[$em]))  $errors[] = 'That editor was not found.';
-        elseif (count($users) <= 1)   $errors[] = 'You cannot remove the only editor.';
-        else {
-            if (remove_editor_account($USERS_FILE, $OLD_CRED, $user, $em)) {
-                redirect($em . ' has been removed as an editor.');
-            }
-            $fresh = read_users($USERS_FILE, $OLD_CRED);
-            if (!isset($fresh[$em])) $errors[] = 'That editor was not found.';
-            elseif (count($fresh) <= 1) $errors[] = 'You cannot remove the only editor.';
-            else $errors[] = 'That editor could not be removed. Please try again.';
+        $removed = $accounts->remove($user, (string)($_POST['email'] ?? ''));
+        if ($removed['status'] === EditorAccounts::OK) {
+            redirect($removed['email'] . ' has been removed as an editor.');
         }
+        $errors[] = match ($removed['status']) {
+            EditorAccounts::SELF_REMOVAL => 'You cannot remove your own account.',
+            EditorAccounts::EDITOR_MISSING => 'That editor was not found.',
+            EditorAccounts::ONLY_EDITOR => 'You cannot remove the only editor.',
+            EditorAccounts::SAVE_FAILED => 'That editor could not be removed. Please try again.',
+        };
 
     } elseif ($action === 'logout') {
         $_SESSION = [];
@@ -515,24 +239,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Could not save changes (file permissions?).';
 
     } elseif ($action === 'changepw' && $loggedIn) {
-        $cur = (string)($_POST['current'] ?? '');
-        $p   = (string)($_POST['password'] ?? '');
-        $p2  = (string)($_POST['password2'] ?? '');
-        if (!password_verify($cur, $users[$user]['hash'])) $errors[] = 'Current password is incorrect.';
-        elseif (strlen($p) < 8) $errors[] = 'New password must be at least 8 characters.';
-        elseif ($p !== $p2)     $errors[] = 'The two new passwords do not match.';
-        else {
-            if (change_editor_password($USERS_FILE, $OLD_CRED, $user, $cur, $p)) {
-                redirect('Password updated.');
-            }
-            $fresh = read_users($USERS_FILE, $OLD_CRED);
-            $freshHash = $fresh[$user]['hash'] ?? null;
-            if (!is_string($freshHash) || !password_verify($cur, $freshHash)) {
-                $errors[] = 'Current password is incorrect.';
-            } else {
-                $errors[] = 'Could not update the password.';
-            }
+        $status = $accounts->changePassword(
+            $user,
+            (string)($_POST['current'] ?? ''),
+            (string)($_POST['password'] ?? ''),
+            (string)($_POST['password2'] ?? '')
+        );
+        if ($status === EditorAccounts::OK) {
+            redirect('Password updated.');
         }
+        $errors[] = match ($status) {
+            EditorAccounts::WRONG_PASSWORD => 'Current password is incorrect.',
+            EditorAccounts::PASSWORD_TOO_SHORT => 'New password must be at least 8 characters.',
+            EditorAccounts::PASSWORD_MISMATCH => 'The two new passwords do not match.',
+            EditorAccounts::SAVE_FAILED => 'Could not update the password.',
+        };
     }
 }
 
@@ -542,14 +263,14 @@ $csrf  = csrf_token();
 
 /* ---------- invite / reset / forgot view state ---------- */
 $inviteToken = (string)($_GET['invite'] ?? (($action === 'invite_accept') ? ($_POST['token'] ?? '') : ''));
-$invite      = pending_lookup($INVITES_FILE, $inviteToken);
-$inviteValid = !$loggedIn && $invite !== null;
-if (!$loggedIn && $inviteToken !== '' && !$invite && $action !== 'invite_accept') {
+$inviteEmail = $accounts->invitedEmail($inviteToken);
+$inviteValid = !$loggedIn && $inviteEmail !== null;
+if (!$loggedIn && $inviteToken !== '' && $inviteEmail === null && $action !== 'invite_accept') {
     $errors[] = 'This invite link is invalid or has expired. Ask for a new invite.';
 }
 
 $resetToken = (string)($_GET['reset'] ?? (($action === 'reset_save') ? ($_POST['token'] ?? '') : ''));
-$resetOk    = !$loggedIn && pending_lookup($RESET_FILE, $resetToken) !== null;
+$resetOk    = !$loggedIn && $accounts->hasResetLink($resetToken);
 $showForgot = !$loggedIn && !$needsSetup && !$inviteValid && (isset($_GET['forgot']) || ($action === 'reset_request' && $errors));
 if (!$loggedIn && $resetToken !== '' && !$resetOk && $action !== 'reset_save') {
     $errors[] = 'This reset link is invalid or has expired. Please request a new one.';
@@ -636,7 +357,7 @@ $submitted = $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save' ? ($_PO
     <div class="card">
       <h2>Set your password</h2>
       <p class="muted">You've been invited to edit the Coach's Call website as
-         <strong><?= e((string)$invite['email']) ?></strong>. Choose a password to finish.</p>
+         <strong><?= e($inviteEmail) ?></strong>. Choose a password to finish.</p>
       <?php foreach ($errors as $err): ?><div class="flash err"><?= e($err) ?></div><?php endforeach; ?>
       <form method="post" autocomplete="off">
         <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
@@ -769,10 +490,10 @@ $submitted = $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'save' ? ($_PO
     <div class="card">
       <h2>Editors</h2>
       <p class="group-sub">People who can sign in and edit the site.</p>
-      <?php foreach ($users as $em => $info): ?>
+      <?php foreach ($editors as $em): ?>
         <div class="editor-row">
           <span><?= e((string)$em) ?><?php if ($em === $user): ?> <span class="muted">(you)</span><?php endif; ?></span>
-          <?php if ($em !== $user && count($users) > 1): ?>
+          <?php if ($em !== $user && count($editors) > 1): ?>
             <form method="post" onsubmit="return confirm('Remove <?= e((string)$em) ?> as an editor?');">
               <input type="hidden" name="csrf" value="<?= e($csrf) ?>">
               <input type="hidden" name="action" value="remove_editor">
