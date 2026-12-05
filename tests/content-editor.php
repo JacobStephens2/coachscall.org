@@ -63,6 +63,28 @@ function formFields(DOMXPath $page): array
     return $fields;
 }
 
+function accountForm(string $html, string $action): array
+{
+    $page = pageDom($html);
+    $form = "//form[input[@name='action' and @value='$action']]";
+    expectSame(1, $page->query($form)->length, "$action form is shown");
+    $fields = [];
+    foreach ($page->query("$form//input[@name]") as $input) {
+        $fields[$input->getAttribute('name')] = $input->getAttribute('value');
+    }
+    return $fields;
+}
+
+function flashText(string $html, string $type = 'ok'): string
+{
+    return pageDom($html)->evaluate("string(//div[@class='flash $type'])");
+}
+
+function sessionCookie(array $headers): string
+{
+    return explode(';', $headers['set-cookie'], 2)[0];
+}
+
 $root = dirname(__DIR__);
 $fixture = exec('mktemp -d', $output, $status);
 if ($status !== 0 || $fixture === '') {
@@ -74,7 +96,7 @@ try {
     $site = "$fixture/site";
     $data = "$site/private/data";
     mkdir($data, 0700, true);
-    foreach (['admin', 'components', 'partials'] as $dir) {
+    foreach (['admin', 'components', 'partials', 'tests'] as $dir) {
         mkdir("$site/$dir", 0700);
     }
     mkdir("$fixture/sessions", 0700);
@@ -83,11 +105,9 @@ try {
     $phpFiles = [
         ...array_values($routes),
         'admin/index.php', 'components/head_contents.php', 'partials/footer.php', 'partials/public-navigation.php',
-        'private/content.php', 'private/content_fields.php',
+        'private/content.php', 'private/content_fields.php', 'private/atomic_write.php', 'private/editor_accounts.php',
+        'tests/admin_account_lock_test.php',
     ];
-    if (is_file("$root/private/atomic_write.php")) {
-        $phpFiles[] = 'private/atomic_write.php';
-    }
     foreach ($phpFiles as $file) {
         copy("$root/$file", "$site/$file");
     }
@@ -96,6 +116,13 @@ try {
     $email = 'editor@example.test';
     $users = [$email => ['hash' => password_hash($password, PASSWORD_DEFAULT), 'created' => 0]];
     file_put_contents("$data/admin_users.php", '<?php return ' . var_export($users, true) . ';');
+    $guest = 'guest@example.test';
+    file_put_contents("$data/invites.json", json_encode([
+        hash('sha256', 'fixture-invite') => ['email' => $guest, 'expires' => time() + 3600, 'by' => $email],
+    ]));
+    file_put_contents("$data/reset.json", json_encode([
+        hash('sha256', 'fixture-reset') => ['email' => $email, 'expires' => time() + 3600],
+    ]));
     $router = "$fixture/router.php";
     file_put_contents($router, '<?php $routes = ' . var_export($routes, true) . ';' . <<<'PHP'
 
@@ -129,9 +156,12 @@ PHP
     $url = "http://127.0.0.1:$match[1]";
     $admin = "$url/admin/";
 
+    [$status] = request("$url/tests/admin_account_lock_test.php");
+    expectSame(404, $status, 'account test cannot run over HTTP');
+
     [$status, $headers, $body] = request($admin);
     expectSame(200, $status, 'sign-in page');
-    $cookie = explode(';', $headers['set-cookie'], 2)[0];
+    $cookie = sessionCookie($headers);
     $csrf = pageDom($body)->evaluate('string(//input[@name="csrf"]/@value)');
     $save = ['action' => 'save', 'csrf' => $csrf, 'f' => ['home.hero.heading' => 'Unexpected save']];
     [$status, , $body] = request($admin, $save, $cookie);
@@ -140,10 +170,11 @@ PHP
     $contentPath = "$data/content.json";
     expectSame(false, file_exists($contentPath), 'signed-out save does not write content');
 
-    [$status, $headers] = request($admin, ['action' => 'login', 'csrf' => $csrf, 'email' => $email, 'password' => $password], $cookie);
+    $login = ['email' => ' EDITOR@example.test ', 'password' => $password] + accountForm($body, 'login');
+    [$status, $headers] = request($admin, $login, $cookie);
     expectSame(302, $status, 'fixture editor signs in');
     expectSame('/admin/', $headers['location'], 'sign-in redirect');
-    $cookie = explode(';', $headers['set-cookie'], 2)[0];
+    $cookie = sessionCookie($headers);
     [$status, , $body] = request($admin, null, $cookie);
     expectSame(200, $status, 'signed-in Content Editor');
     $editor = pageDom($body);
@@ -238,6 +269,130 @@ PHP
     [, , $body] = request("$url/contact");
     expectSame('tel:484.574.1444', pageDom($body)->evaluate("string($dial/@href)"), 'restored Contact phone attribute');
     echo "PASS restored defaults in the Content Editor and public pages\n";
+
+    [, , $dashboard] = request($admin, null, $cookie);
+    expectSame("Signed in as $email", pageDom($dashboard)->evaluate('string(//span[@class="who"])'), 'canonical email in dashboard');
+    $change = accountForm($dashboard, 'changepw');
+    [, , $body] = request($admin, ['current' => 'incorrect', 'password' => 'short', 'password2' => 'different'] + $change, $cookie);
+    expectSame('Current password is incorrect.', flashText($body, 'err'), 'password change validation order');
+    $changedPassword = 'changed-fixture-password';
+    [$status, $headers] = request($admin, ['current' => $password, 'password' => $changedPassword, 'password2' => $changedPassword] + $change, $cookie);
+    expectSame(302, $status, 'password change redirects');
+    expectSame('/admin/', $headers['location'], 'password change redirect target');
+    [, , $dashboard] = request($admin, null, $cookie);
+    expectSame('Password updated.', flashText($dashboard), 'password changed flash');
+
+    [, $headers, $body] = request($admin);
+    $checkCookie = sessionCookie($headers);
+    $login = ['email' => $email] + accountForm($body, 'login');
+    [$status, , $body] = request($admin, ['password' => $password] + $login, $checkCookie);
+    expectSame(200, $status, 'old password returns the sign-in form after a change');
+    expectSame('Incorrect email or password.', flashText($body, 'err'), 'password change rejects the old password before a reset');
+    [$status] = request($admin, ['password' => $changedPassword] + $login, $checkCookie);
+    expectSame(302, $status, 'changed password signs in before a reset');
+
+    $invite = accountForm($dashboard, 'invite');
+    [, , $body] = request($admin, ['invite_email' => $email] + $invite, $cookie);
+    expectSame("$email is already an editor.", flashText($body, 'err'), 'existing editor cannot be invited');
+    [$status] = request($admin, ['invite_email' => 'another@example.test'] + $invite, $cookie);
+    expectSame(302, $status, 'invitation with unavailable mail redirects');
+    [, , $body] = request($admin, null, $cookie);
+    expectSame('Invite created, but the email could not be sent. Please check the email settings.', flashText($body, 'err'), 'invitation mail failure flash');
+
+    [, $guestHeaders, $body] = request("$admin?invite=fixture-invite&reset=fixture-reset&forgot=1");
+    $guestCookie = sessionCookie($guestHeaders);
+    $accept = accountForm($body, 'invite_accept');
+    expectSame($guest, pageDom($body)->evaluate('string(//p[@class="muted"]/strong)'), 'invitation view takes precedence and shows invited email');
+    [$status, $guestHeaders] = request("$admin?invite=fixture-invite", ['password' => 'guest-password', 'password2' => 'guest-password'] + $accept, $guestCookie);
+    expectSame(302, $status, 'invitation acceptance redirects');
+    expectSame('/admin/', $guestHeaders['location'], 'acceptance strips query');
+    $guestCookie = sessionCookie($guestHeaders);
+    [, , $body] = request($admin, null, $guestCookie);
+    expectSame('Welcome! Your editor account is ready.', flashText($body), 'invitation signs in the new editor');
+    [, , $body] = request("$admin?invite=fixture-invite");
+    accountForm($body, 'login');
+    expectSame('This invite link is invalid or has expired. Ask for a new invite.', flashText($body, 'err'), 'spent invite returns sign-in with error');
+
+    [, , $dashboard] = request($admin, null, $cookie);
+    $remove = accountForm($dashboard, 'remove_editor');
+    expectSame($guest, $remove['email'], 'only the other editor has a remove form');
+    [, , $body] = request($admin, ['email' => $email] + $remove, $cookie);
+    expectSame('You cannot remove your own account.', flashText($body, 'err'), 'self removal is rejected');
+    [$status] = request($admin, $remove, $cookie);
+    expectSame(302, $status, 'removal redirects');
+    [, , $dashboard] = request($admin, null, $cookie);
+    expectSame("$guest has been removed as an editor.", flashText($dashboard), 'removal flash');
+    [, , $body] = request($admin, null, $guestCookie);
+    accountForm($body, 'login');
+    [$status] = request($admin, accountForm($dashboard, 'logout'), $cookie);
+    expectSame(302, $status, 'sign-out redirects');
+    echo "PASS signed-in password change, invitation, editor removal, and session membership\n";
+
+    $acknowledgment = 'If that email matches an editor account, a password-reset link has been sent. Please check your inbox.';
+    foreach ([$email, 'unknown@example.test'] as $address) {
+        [, $headers, $body] = request("$admin?forgot=1");
+        $cookie = sessionCookie($headers);
+        $forgot = ['email' => $address] + accountForm($body, 'reset_request');
+        [$status, $headers] = request("$admin?forgot=1", $forgot, $cookie);
+        expectSame(302, $status, 'reset request redirects');
+        expectSame('/admin/', $headers['location'], 'reset request strips query');
+        [, , $body] = request($admin, null, $cookie);
+        expectSame($acknowledgment, flashText($body), 'reset request acknowledgment is generic');
+        [, , $body] = request($admin, $forgot, $cookie);
+        accountForm($body, 'reset_request');
+        expectSame('Please wait a moment before requesting another reset email.', flashText($body, 'err'), 'reset requests remain throttled');
+    }
+    [, , $body] = request("$admin?reset=fixture-reset&forgot=1", null, $cookie);
+    $reset = accountForm($body, 'reset_save');
+    expectSame('fixture-reset', $reset['token'], 'reset takes precedence over forgot-password view');
+    [, , $body] = request("$admin?reset=fixture-reset", ['token' => 'post-token', 'password' => 'short'] + $reset, $cookie);
+    expectSame('This reset link is invalid or has expired. Please request a new one.', flashText($body, 'err'), 'POST link validity precedes password rules');
+    expectSame('fixture-reset', accountForm($body, 'reset_save')['token'], 'GET token takes precedence for redisplay');
+    $resetPassword = 'reset-fixture-password';
+    [$status, $headers] = request("$admin?reset=fixture-reset", ['password' => $resetPassword, 'password2' => $resetPassword] + $reset, $cookie);
+    expectSame(302, $status, 'reset redemption redirects');
+    expectSame('/admin/', $headers['location'], 'reset redemption strips query');
+    [, , $body] = request($admin, null, $cookie);
+    expectSame('Your password has been reset. Please sign in.', flashText($body), 'reset success flash');
+    $login = accountForm($body, 'login');
+    [, , $body] = request("$admin?reset=fixture-reset", null, $cookie);
+    accountForm($body, 'login');
+    expectSame('This reset link is invalid or has expired. Please request a new one.', flashText($body, 'err'), 'spent reset link returns sign-in with error');
+    [, , $body] = request($admin, ['email' => $email, 'password' => $changedPassword] + $login, $cookie);
+    expectSame('Incorrect email or password.', flashText($body, 'err'), 'password reset rejects the old password');
+    [$status] = request($admin, ['email' => $email, 'password' => $resetPassword] + $login, $cookie);
+    expectSame(302, $status, 'reset password signs in');
+    echo "PASS reset request, throttling, link precedence, and reset redemption\n";
+
+    $usersPath = "$data/admin_users.php";
+    file_put_contents($usersPath, '<?php return [];');
+    [, $headers, $body] = request($admin);
+    $setupCookie = sessionCookie($headers);
+    $setup = accountForm($body, 'setup');
+
+    $competing = [
+        'competing@example.test' => [
+            'hash' => password_hash('competing-fixture-password', PASSWORD_DEFAULT),
+            'created' => 111,
+        ],
+    ];
+    $replacement = '<?php return ' . var_export($competing, true) . ';';
+    // The route sees an empty snapshot, then setup reads the competing record under the lock.
+    file_put_contents(
+        $usersPath,
+        '<?php atomic_write(__FILE__, ' . var_export($replacement, true) . '); return [];'
+    );
+    [$status, , $body] = request($admin, [
+        'email' => 'another@example.test',
+        'password' => 'another-fixture-password',
+        'password2' => 'another-fixture-password',
+    ] + $setup, $setupCookie);
+
+    expectSame(200, $status, 'competing setup returns a form');
+    accountForm($body, 'login');
+    expectSame('An editor account already exists. Please sign in.', flashText($body, 'err'), 'competing setup message');
+    expectSame($competing, include $usersPath, 'competing editor record is preserved');
+    echo "PASS competing first-editor setup returns to sign-in\n";
 } finally {
     if (is_resource($server)) {
         proc_terminate($server);
