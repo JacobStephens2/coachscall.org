@@ -88,6 +88,9 @@ final class EditorAccounts
                 if ($status !== null) {
                     return $status;
                 }
+                if (!$this->deleteInvitations($email)) {
+                    return self::SAVE_FAILED;
+                }
                 $status = $this->updateAccounts(function (array &$users) use ($actorEmail, $email): string {
                     $error = self::removalError($users, $actorEmail, $email);
                     if ($error !== null) {
@@ -99,10 +102,7 @@ final class EditorAccounts
                 if ($status === self::SAVE_FAILED) {
                     return self::removalError($this->readUsers(), $actorEmail, $email) ?? self::SAVE_FAILED;
                 }
-                if ($status !== self::OK) {
-                    return $status;
-                }
-                return $this->deleteInvitations($email) ? self::OK : self::SAVE_FAILED;
+                return $status;
             });
             if ($status === null) {
                 $status = self::removalError($this->readUsers(), $actorEmail, $email) ?? self::SAVE_FAILED;
@@ -238,7 +238,7 @@ final class EditorAccounts
             }
             $users[$email] = ['hash' => $hash, 'created' => time()];
             return self::OK;
-        }, dropMatchingEmail: true);
+        }, deleteEveryLinkForEmail: true);
         if ($status === self::EDITOR_EXISTS) {
             return ['status' => self::EDITOR_EXISTS];
         }
@@ -402,11 +402,14 @@ final class EditorAccounts
         return $json !== false && atomic_write($path, $json);
     }
 
-    /** Hold the link lock through the account update and consumption of the link. */
-    private function redeemLink(string $path, string $token, callable $change, bool $dropMatchingEmail = false): string
+    /**
+     * Hold the link lock through the account update and consumption of the link.
+     * When $deleteEveryLinkForEmail is true, success also deletes every other stored link for that email.
+     */
+    private function redeemLink(string $path, string $token, callable $change, bool $deleteEveryLinkForEmail = false): string
     {
         $key = hash('sha256', $token);
-        $status = $this->withLock($path, function () use ($path, $key, $change, $dropMatchingEmail): string {
+        $status = $this->withLock($path, function () use ($path, $key, $change, $deleteEveryLinkForEmail): string {
             $links = $this->readLinks($path);
             $entry = self::liveLink($links, $key);
             if ($entry === null || !is_array($links)) {
@@ -420,7 +423,7 @@ final class EditorAccounts
             }
             $email = self::normalizeEmail((string)($entry['email'] ?? ''));
             foreach ($links as $linkKey => $link) {
-                if ($linkKey === $key || ($dropMatchingEmail && self::invitationForEmail($link, $email))) {
+                if ($linkKey === $key || ($deleteEveryLinkForEmail && self::invitationForEmail($link, $email))) {
                     unset($links[$linkKey]);
                 }
             }
@@ -432,6 +435,13 @@ final class EditorAccounts
     /** Drop every invitation for an email. Caller holds the invitation lock. */
     private function deleteInvitations(string $email): bool
     {
+        clearstatcache(true, $this->invitesPath);
+        if (!file_exists($this->invitesPath)) {
+            return true;
+        }
+        if (!is_readable($this->invitesPath)) {
+            return false;
+        }
         $links = $this->readLinks($this->invitesPath);
         if (!is_array($links)) {
             return false;

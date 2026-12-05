@@ -327,6 +327,43 @@ function removalDeletesInvitationsForThatEmail(): void
     });
 }
 
+function removalKeepsTheEditorWhenInvitationsCannotBeDeleted(): void
+{
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        seedLinks("$dir/invites.json", [
+            'bob-invite' => ['email' => $bob],
+            'bob-other' => ['email' => ' BOB@example.com '],
+        ]);
+        chmod("$dir/invites.json", 0000);
+        try {
+            $removed = $accounts->remove($alice, $bob);
+        } finally {
+            chmod("$dir/invites.json", 0644);
+        }
+        if ($removed['status'] === EditorAccounts::OK) {
+            expectSame(null, $accounts->invitedEmail('bob-invite'), 'successful removal leaves no invitation');
+            expectSame(null, $accounts->verifyCredentials($bob, 'bob-secret'), 'successful removal leaves no editor');
+        } else {
+            expectSame($bob, $accounts->invitedEmail('bob-invite'), 'failed removal keeps the invitation');
+            expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'failed removal keeps the editor');
+        }
+    });
+
+    withFixture(function (EditorAccounts $accounts, string $dir): void {
+        $alice = 'alice@example.com';
+        $bob = 'bob@example.com';
+        seedEditors($dir, [$alice => 'alice-secret', $bob => 'bob-secret']);
+        file_put_contents("$dir/invites.json", 'true');
+        $removed = $accounts->remove($alice, $bob);
+        if ($removed['status'] !== EditorAccounts::OK) {
+            expectSame($bob, $accounts->verifyCredentials($bob, 'bob-secret'), 'failed removal does not delete the editor');
+        }
+    });
+}
+
 /**
  * @param list<list<string>> $arguments One list of arguments per PHP worker.
  * @return list<array> Outcomes returned by the workers in start order.
@@ -519,6 +556,7 @@ invitationLinks();
 invitationAcceptedOnlyForNewAccount();
 acceptanceDeletesOtherInvitationsForThatEmail();
 removalDeletesInvitationsForThatEmail();
+removalKeepsTheEditorWhenInvitationsCannotBeDeleted();
 echo "PASS reset and invitation validation, delivery, and redemption\n";
 waitingWritersReadFreshState();
 concurrentWritersPreserveUnrelatedEntries();
