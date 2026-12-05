@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 require_once dirname(__DIR__) . '/private/editor_accounts.php';
 
 if (isset($argv[1])) {
@@ -13,6 +18,7 @@ if (isset($argv[1])) {
     $result = match ($operation) {
         'accept' => $accounts->acceptInvitation($input, 'invited-password', 'invited-password'),
         'invite' => $accounts->createInvitation('alice@example.com', $input),
+        'reset' => ['status' => $accounts->redeemReset($input, 'reset-password', 'reset-password')],
     };
     echo json_encode($result, JSON_THROW_ON_ERROR);
     exit;
@@ -150,9 +156,16 @@ function passwordResetLinks(): void
         expectSame(EditorAccounts::PASSWORD_TOO_SHORT, $accounts->redeemReset('orphan', 'short', 'other'), 'account membership follows password validation');
         expectSame(EditorAccounts::INVALID_LINK, $accounts->redeemReset('orphan', 'new-password', 'new-password'), 'orphan link cannot be redeemed');
 
+        $requestedAt = time();
         $delivery = $accounts->requestReset(' ALICE@example.com ');
         expectSame($alice, $delivery['email'], 'reset delivery uses canonical email');
+        expectSame(1, $delivery['hours'], 'reset email describes a one-hour lifetime');
         $token = $delivery['token'];
+        $linkMap = json_decode(file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        $stored = $linkMap[hash('sha256', $token)];
+        expectSame($alice, $stored['email'], 'reset retains the hashed-token file format');
+        expectSame(true, $stored['expires'] >= $requestedAt + 3600 && $stored['expires'] <= time() + 3600, 'stored reset expires in one hour');
+        expectSame(false, isset($linkMap[hash('sha256', 'expired')]), 'creating a link prunes expired records');
         expectSame(true, $accounts->hasResetLink($token), 'created reset link is live');
         unlink("$dir/admin_users.php.lock");
         mkdir("$dir/admin_users.php.lock");
@@ -194,10 +207,16 @@ function invitationLinks(): void
         expectSame(EditorAccounts::PASSWORD_TOO_SHORT, $accounts->acceptInvitation('invalid-email', 'short', 'other')['status'], 'password is validated before account creation');
         expectSame(EditorAccounts::SAVE_FAILED, $accounts->acceptInvitation('invalid-email', 'new-password', 'new-password')['status'], 'invalid stored email gives the generic creation failure');
 
+        $requestedAt = time();
         $delivery = $accounts->createInvitation($alice, ' BOB@example.com ');
         expectSame(EditorAccounts::OK, $delivery['status'], 'create invitation');
         expectSame($bob, $delivery['email'], 'invite delivery uses canonical email');
+        expectSame(3, $delivery['days'], 'invitation email describes a three-day lifetime');
         $token = $delivery['token'];
+        $linkMap = json_decode(file_get_contents("$dir/invites.json"), true, 512, JSON_THROW_ON_ERROR);
+        $stored = $linkMap[hash('sha256', $token)];
+        expectSame($alice, $stored['by'], 'invitation retains the inviter metadata');
+        expectSame(true, $stored['expires'] >= $requestedAt + 259200 && $stored['expires'] <= time() + 259200, 'stored invitation expires in three days');
         expectSame($bob, $accounts->invitedEmail($token), 'created invite previews its email');
         expectSame(EditorAccounts::PASSWORD_MISMATCH, $accounts->acceptInvitation($token, 'bob-secret', 'different')['status'], 'invite validates confirmation');
         expectSame(['status' => EditorAccounts::OK, 'email' => $bob], $accounts->acceptInvitation($token, 'bob-secret', 'bob-secret'), 'redeem invitation');
@@ -309,6 +328,42 @@ function waitingWritersReadFreshState(): void
     });
 }
 
+/** @param resource $lock */
+function workerHoldsLock($lock): bool
+{
+    if (!flock($lock, LOCK_EX | LOCK_NB)) {
+        return true;
+    }
+    flock($lock, LOCK_UN);
+    return false;
+}
+
+/** Release the account lock once both kinds of redemption have reached it. */
+function releaseForCompetingRedemptions(string $dir, $accountLock): void
+{
+    $inviteLock = fopen("$dir/invites.json.lock", 'c');
+    $resetLock = fopen("$dir/reset.json.lock", 'c');
+    try {
+        $deadline = microtime(true) + 5;
+        while (microtime(true) < $deadline) {
+            if (workerHoldsLock($inviteLock) && workerHoldsLock($resetLock)) {
+                // The workers should still hold their separate link locks while the
+                // account lock is held, instead of completing their redemptions.
+                usleep(300000);
+                if (workerHoldsLock($inviteLock) && workerHoldsLock($resetLock)) {
+                    flock($accountLock, LOCK_UN);
+                    return;
+                }
+            }
+            usleep(1000);
+        }
+        throw new RuntimeException('Invitation and reset workers did not both wait for the account lock');
+    } finally {
+        fclose($inviteLock);
+        fclose($resetLock);
+    }
+}
+
 function concurrentWritersPreserveUnrelatedEntries(): void
 {
     withFixture(function (EditorAccounts $accounts, string $dir): void {
@@ -326,13 +381,28 @@ function concurrentWritersPreserveUnrelatedEntries(): void
             expectSame($emails[$index], $accounts->invitedEmail($result['token']), 'each concurrent invitation remains live');
             $redemptions[] = ['accept', $dir, $result['token']];
         }
-        foreach (runWorkers($redemptions) as $index => $result) {
+        seedLinks("$dir/reset.json", ['reset-alice' => ['email' => $alice]]);
+        $accountLock = fopen("$dir/admin_users.php.lock", 'c');
+        expectSame(true, is_resource($accountLock) && flock($accountLock, LOCK_EX), 'hold the account lock for both kinds of redemption');
+        try {
+            $outcomes = runWorkers(
+                [...$redemptions, ['reset', $dir, 'reset-alice']],
+                function () use ($dir, $accountLock): void {
+                    releaseForCompetingRedemptions($dir, $accountLock);
+                }
+            );
+        } finally {
+            fclose($accountLock);
+        }
+        expectSame(['status' => EditorAccounts::OK], array_pop($outcomes), 'concurrent reset redemption succeeds');
+        expectSame(false, $accounts->hasResetLink('reset-alice'), 'concurrent reset consumes its link');
+        foreach ($outcomes as $index => $result) {
             $email = $emails[$index];
             expectSame(['status' => EditorAccounts::OK, 'email' => $email], $result, 'concurrent invitation acceptance succeeds');
             expectSame($email, $accounts->verifyCredentials($email, 'invited-password'), 'each invited editor can sign in');
             expectSame(null, $accounts->invitedEmail($redemptions[$index][2]), 'each successful acceptance consumes its link');
         }
-        expectSame($alice, $accounts->verifyCredentials($alice, 'alice-secret'), 'concurrent acceptances preserve existing credentials');
+        expectSame($alice, $accounts->verifyCredentials($alice, 'reset-password'), 'concurrent acceptances preserve the reset password');
         $actual = $accounts->editorEmails();
         $expected = [$alice, ...$emails];
         sort($actual);

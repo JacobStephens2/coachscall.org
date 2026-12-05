@@ -153,9 +153,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $delivery = $accounts->requestReset((string)($_POST['email'] ?? ''));
             if ($delivery !== null) {
                 $token = $delivery['token'];
+                $hours = $delivery['hours'];
+                $lifetime = $hours === 1 ? '1 hour' : "$hours hours";
                 send_mail($delivery['email'], "Reset your Coach's Call password",
                     "We received a request to reset your Coach's Call content-editor password.\n\n"
-                  . "Open this link to choose a new password (it expires in 1 hour):\n{$BASEURL}?reset={$token}\n\n"
+                  . "Open this link to choose a new password (it expires in {$lifetime}):\n{$BASEURL}?reset={$token}\n\n"
                   . "If you didn't request this, you can safely ignore this email.");
             }
             redirect('If that email matches an editor account, a password-reset link has been sent. Please check your inbox.');
@@ -206,9 +208,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $em = $delivery['email'];
             $token = $delivery['token'];
+            $days = $delivery['days'];
+            $lifetime = $days === 1 ? '1 day' : "$days days";
             $sent = send_mail($em, "You're invited to edit the Coach's Call website",
                 "{$user} has invited you to help edit the Coach's Call website.\n\n"
-              . "Open this link to set your password and start editing (the link expires in 3 days):\n{$BASEURL}?invite={$token}\n\n"
+              . "Open this link to set your password and start editing (the link expires in {$lifetime}):\n{$BASEURL}?invite={$token}\n\n"
               . "If you weren't expecting this, you can ignore this email.");
             if ($sent) redirect('Invite sent to ' . $em . '.');
             redirect('Invite created, but the email could not be sent. Please check the email settings.', 'err');

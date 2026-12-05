@@ -96,7 +96,7 @@ try {
     $site = "$fixture/site";
     $data = "$site/private/data";
     mkdir($data, 0700, true);
-    foreach (['admin', 'components', 'partials'] as $dir) {
+    foreach (['admin', 'components', 'partials', 'tests'] as $dir) {
         mkdir("$site/$dir", 0700);
     }
     mkdir("$fixture/sessions", 0700);
@@ -106,6 +106,7 @@ try {
         ...array_values($routes),
         'admin/index.php', 'components/head_contents.php', 'partials/footer.php', 'partials/public-navigation.php',
         'private/content.php', 'private/content_fields.php', 'private/atomic_write.php', 'private/editor_accounts.php',
+        'tests/admin_account_lock_test.php',
     ];
     foreach ($phpFiles as $file) {
         copy("$root/$file", "$site/$file");
@@ -154,6 +155,9 @@ PHP
     }
     $url = "http://127.0.0.1:$match[1]";
     $admin = "$url/admin/";
+
+    [$status] = request("$url/tests/admin_account_lock_test.php");
+    expectSame(404, $status, 'account test cannot run over HTTP');
 
     [$status, $headers, $body] = request($admin);
     expectSame(200, $status, 'sign-in page');
@@ -277,6 +281,15 @@ PHP
     expectSame('/admin/', $headers['location'], 'password change redirect target');
     [, , $dashboard] = request($admin, null, $cookie);
     expectSame('Password updated.', flashText($dashboard), 'password changed flash');
+
+    [, $headers, $body] = request($admin);
+    $checkCookie = sessionCookie($headers);
+    $login = ['email' => $email] + accountForm($body, 'login');
+    [$status, , $body] = request($admin, ['password' => $password] + $login, $checkCookie);
+    expectSame(200, $status, 'old password returns the sign-in form after a change');
+    expectSame('Incorrect email or password.', flashText($body, 'err'), 'password change rejects the old password before a reset');
+    [$status] = request($admin, ['password' => $changedPassword] + $login, $checkCookie);
+    expectSame(302, $status, 'changed password signs in before a reset');
 
     $invite = accountForm($dashboard, 'invite');
     [, , $body] = request($admin, ['invite_email' => $email] + $invite, $cookie);

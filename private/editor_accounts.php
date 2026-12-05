@@ -18,8 +18,8 @@ final class EditorAccounts
     public const INVALID_LINK = 'invalid_link';
     public const SAVE_FAILED = 'save_failed';
 
-    private const RESET_TTL = 3600;
-    private const INVITE_TTL = 259200;
+    private const RESET_HOURS = 1;
+    private const INVITE_DAYS = 3;
 
     private string $usersPath;
     private string $legacyPath;
@@ -124,15 +124,18 @@ final class EditorAccounts
         return $status;
     }
 
-    /** @return array{email: string, token: string}|null */
+    /** @return array{email: string, token: string, hours: int}|null */
     public function requestReset(string $email): ?array
     {
         $email = self::normalizeEmail($email);
         if (!isset($this->readUsers()[$email])) {
             return null;
         }
-        $token = $this->createLink($this->resetPath, ['email' => $email, 'expires' => time() + self::RESET_TTL]);
-        return ['email' => $email, 'token' => $token];
+        $token = $this->createLink($this->resetPath, [
+            'email' => $email,
+            'expires' => time() + self::RESET_HOURS * 3600,
+        ]);
+        return ['email' => $email, 'token' => $token, 'hours' => self::RESET_HOURS];
     }
 
     public function hasResetLink(string $token): bool
@@ -172,7 +175,7 @@ final class EditorAccounts
         return $status;
     }
 
-    /** @return array{status: string, email?: string, token?: string} */
+    /** @return array{status: string, email?: string, token?: string, days?: int} */
     public function createInvitation(string $actorEmail, string $email): array
     {
         $email = self::normalizeEmail($email);
@@ -184,10 +187,10 @@ final class EditorAccounts
         }
         $token = $this->createLink($this->invitesPath, [
             'email' => $email,
-            'expires' => time() + self::INVITE_TTL,
+            'expires' => time() + self::INVITE_DAYS * 86400,
             'by' => $actorEmail,
         ]);
-        return ['status' => self::OK, 'email' => $email, 'token' => $token];
+        return ['status' => self::OK, 'email' => $email, 'token' => $token, 'days' => self::INVITE_DAYS];
     }
 
     public function invitedEmail(string $token): ?string
