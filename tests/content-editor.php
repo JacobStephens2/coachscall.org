@@ -96,7 +96,7 @@ try {
     $site = "$fixture/site";
     $data = "$site/private/data";
     mkdir($data, 0700, true);
-    foreach (['admin', 'components', 'partials', 'tests'] as $dir) {
+    foreach (['admin', 'partials', 'private/public-page-head', 'tests'] as $dir) {
         mkdir("$site/$dir", 0700);
     }
     mkdir("$fixture/sessions", 0700);
@@ -104,8 +104,15 @@ try {
         '/contact-success' => 'contact-success.php', '/contact-failure' => 'contact-failure.php'];
     $phpFiles = [
         ...array_values($routes),
-        'admin/index.php', 'components/head_contents.php', 'partials/footer.php', 'partials/public-navigation.php',
+        'admin/index.php', 'partials/footer.php', 'partials/public-navigation.php',
         'private/content.php', 'private/content_fields.php', 'private/atomic_write.php', 'private/editor_accounts.php',
+        'private/public-page.php', 'private/public-page-head.php',
+        'private/public-page-head/gatsby-common.php',
+        'private/public-page-head/gatsby-home.php', 'private/public-page-head/gatsby-about.php',
+        'private/public-page-head/gatsby-work.php', 'private/public-page-head/gatsby-contact.php',
+        'private/public-page-head/gatsby-work-contact-suffix.php',
+        'private/public-page-head/gatsby-contact-result.php',
+        'private/public-page-head/font-tags.php', 'private/public-page-head/final-font-style.php',
         'tests/admin_account_lock_test.php',
     ];
     foreach ($phpFiles as $file) {

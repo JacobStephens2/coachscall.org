@@ -7,6 +7,9 @@ Coach's Call serves coaches and athletic leaders through workshops and mentoring
 **Public navigation**
 The header menu and fixed bottom bar that link visitors to public pages. The header menu also links to sections of those pages.
 
+**Public page head**
+The HTML head rendered by a public page, including its title, metadata, resource links, and inline styles and scripts.
+
 **Editable page text**
 Copy that a signed-in editor can change in the Content Editor and that public pages display, using the built-in wording when an override is absent.
 
