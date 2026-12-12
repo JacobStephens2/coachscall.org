@@ -30,6 +30,24 @@ function renderPage(string $page): DOMXPath
     return new DOMXPath($document);
 }
 
+function inlineStyleName(DOMElement $style): string
+{
+    $name = $style->getAttribute('id') ?: $style->getAttribute('data-identity');
+    if ($name !== '') {
+        return $name;
+    }
+
+    $css = $style->textContent;
+    return match (true) {
+        str_contains($css, '.gatsby-image-wrapper {') => 'Gatsby image wrapper',
+        str_contains($css, 'google_ads_iframe') => 'icon-adjacent',
+        str_contains($css, '.tk-proxima-nova {') => 'Typekit font classes',
+        str_contains($css, 'font-family: tk-proxima-nova-n7;') => 'Typekit aliased faces',
+        str_contains($css, 'font-family: proxima-nova;') => 'final Typekit faces',
+        default => 'unrecognized',
+    };
+}
+
 function headOrder(DOMXPath $dom): array
 {
     $order = [];
@@ -38,7 +56,7 @@ function headOrder(DOMXPath $dom): array
             'link' => 'link ' . $element->getAttribute('rel') . ' ' . $element->getAttribute('href'),
             'meta' => 'meta ' . ($element->getAttribute('http-equiv') ?: $element->getAttribute('name')),
             'script' => 'script ' . ($element->getAttribute('src') ?: $element->getAttribute('type')),
-            'style' => rtrim('style ' . ($element->getAttribute('id') ?: $element->getAttribute('data-identity'))),
+            'style' => 'style ' . inlineStyleName($element),
             default => $element->tagName,
         };
     }
@@ -65,15 +83,17 @@ try {
     $work = "link prefetch https://$domain/page-work.js";
     $contact = "link prefetch https://$domain/page-contact.js";
     $resultPrefetches = [$contact, $about, "link prefetch https://$domain/page-index.js", $work];
-    $standardTail = ['style', $about, $work, $contact];
+    $finalFontStyle = 'style final Typekit faces';
+    $iconAdjacentStyle = 'style icon-adjacent';
+    $standardTail = [$finalFontStyle, $about, $work, $contact];
     $turnstile = 'script https://challenges.cloudflare.com/turnstile/v0/api.js';
     $pages = [
-        'index.php' => ['Home', [$work, $about, 'style', $contact], 0, 'content'],
-        'about.php' => ['About', [...$standardTail, 'style'], 1, 'content'],
-        'work.php' => ['Work', [...$standardTail, 'style', 'style'], 2, 'content'],
-        'contact.php' => ['Contact', [...$standardTail, 'style', 'style', 'style', $turnstile], 3, 'content'],
-        'contact-success.php' => ['Message Sent', ['style', ...$resultPrefetches], 0, 'scontent'],
-        'contact-failure.php' => ['Message Sent', ['style', ...$resultPrefetches], 0, 'scontent'],
+        'index.php' => ['Home', [$work, $about, $finalFontStyle, $contact], 0, 'content'],
+        'about.php' => ['About', [...$standardTail, $iconAdjacentStyle], 1, 'content'],
+        'work.php' => ['Work', [...$standardTail, $iconAdjacentStyle, $iconAdjacentStyle], 2, 'content'],
+        'contact.php' => ['Contact', [...$standardTail, $iconAdjacentStyle, $iconAdjacentStyle, $iconAdjacentStyle, $turnstile], 3, 'content'],
+        'contact-success.php' => ['Message Sent', [$finalFontStyle, ...$resultPrefetches], 0, 'scontent'],
+        'contact-failure.php' => ['Message Sent', [$finalFontStyle, ...$resultPrefetches], 0, 'scontent'],
     ];
     $sharedOrder = [
         'link stylesheet style.css',
@@ -88,21 +108,21 @@ try {
         'link preconnect https://www.googletagmanager.com/',
         'link dns-prefetch https://www.googletagmanager.com/',
         'title',
-        'style',
+        'style Gatsby image wrapper',
         'noscript',
         'script module',
         'link icon /favicon.ico?v=2',
         'link icon /favicon-32x32.png?v=2',
         'link icon /favicon-16x16.png?v=2',
         'link apple-touch-icon /apple-touch-icon.png?v=2',
-        'style',
+        $iconAdjacentStyle,
         'link stylesheet ./assets/fonts.css',
         'script ./assets/fontawesome-kit.js',
         'style fa-v4-font-face',
         'style fa-v4-shims',
         'style fa-main',
-        'style',
-        'style',
+        'style Typekit font classes',
+        'style Typekit aliased faces',
     ];
 
     foreach ($pages as $page => [$title, $lateOrder, $lateStyleRepeats, $compatibilityAttribute]) {

@@ -110,6 +110,7 @@ try {
         'private/public-page-head/gatsby-common.php',
         'private/public-page-head/gatsby-home.php', 'private/public-page-head/gatsby-about.php',
         'private/public-page-head/gatsby-work.php', 'private/public-page-head/gatsby-contact.php',
+        'private/public-page-head/gatsby-work-contact-suffix.php',
         'private/public-page-head/gatsby-contact-result.php',
         'private/public-page-head/font-tags.php', 'private/public-page-head/final-font-style.php',
         'tests/admin_account_lock_test.php',
