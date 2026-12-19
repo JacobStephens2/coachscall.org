@@ -106,7 +106,7 @@ try {
         ...array_values($routes),
         'admin/index.php', 'partials/footer.php', 'partials/public-navigation.php',
         'private/content.php', 'private/content_fields.php', 'private/atomic_write.php', 'private/editor_accounts.php',
-        'private/public-page.php', 'private/public-page-head.php',
+        'private/public-page.php', 'private/public-page-head.php', 'private/public-page-layout.php',
         'private/public-page-head/gatsby-common.php',
         'private/public-page-head/gatsby-home.php', 'private/public-page-head/gatsby-about.php',
         'private/public-page-head/gatsby-work.php', 'private/public-page-head/gatsby-contact.php',
