@@ -2,6 +2,7 @@
 
 require 'vendor/autoload.php';
 require '../private/environment_variables.php';
+require_once __DIR__ . '/../private/contact_mail.php';
 
 // Verify Turnstile
 $turnstileResponse = $_POST['cf-turnstile-response'] ?? '';
@@ -82,15 +83,9 @@ try {
 
       $mail->isHTML(true);
       $mail->Subject = "Message from " . $name . " through " . DOMAIN;
-      $mail->Body = "
-            <p>Name: " . $name . "</p>
-            <p>Role: " . $role . "</p>
-            <p>Organization: " . $organization . "</p>
-            <p>Email: " . $userEmail . "</p>
-            <p>Interest: " . $interest . "</p>
-            <p>Message: " . $message . "</p>
-      ";
-      $mail->AltBody = "Name: $name\nRole: $role\nOrganization: $organization\nEmail: $userEmail\nInterest: $interest\nMessage: $message";
+      $contactMail = contactMailBodies($name, $role, $organization, $userEmail, $interest, $message);
+      $mail->Body = $contactMail['html'];
+      $mail->AltBody = $contactMail['plainText'];
 
       $mail->send();
       header("Location: /contact-success");
