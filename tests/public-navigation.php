@@ -6,6 +6,8 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
+require_once __DIR__ . '/public-page-fixture.php';
+
 function expectSame($expected, $actual, string $context): void
 {
     if ($expected !== $actual) {
@@ -13,21 +15,6 @@ function expectSame($expected, $actual, string $context): void
             "$context\nExpected: " . var_export($expected, true) . "\nActual: " . var_export($actual, true)
         );
     }
-}
-
-function renderPage(string $page): DOMXPath
-{
-    ob_start();
-    try {
-        require __DIR__ . "/../$page";
-        $html = ob_get_contents();
-    } finally {
-        ob_end_clean();
-    }
-
-    $document = new DOMDocument();
-    $document->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
-    return new DOMXPath($document);
 }
 
 function checkLinks(DOMNodeList $links, array $expected, ?string $current, string $region): void
@@ -79,22 +66,9 @@ $menuHooks = [
     'close button' => './/div[@class="bm-menu-wrap"]//div[@class="bm-cross-button"]/button[@id="react-burger-cross-btn" and @tabindex="-1" and normalize-space(.)="Close Menu"]',
 ];
 
-// Supply only the public pages' local configuration from outside the worktree.
-$fixture = exec('mktemp -d', $output, $status);
-if ($status !== 0 || $fixture === '') {
-    throw new RuntimeException('Could not create the navigation fixture directory');
-}
-$includePath = get_include_path();
-try {
-    mkdir("$fixture/private");
-    file_put_contents(
-        "$fixture/private/environment_variables.php",
-        "<?php defined('DOMAIN') || define('DOMAIN', 'navigation.test');"
-    );
-    set_include_path($fixture . PATH_SEPARATOR . $includePath);
-
+withPublicPageFixture('navigation.test', static function () use ($pages, $headerLinks, $barLinks, $menuHooks): void {
     foreach ($pages as $page => [$headerCurrent, $barCurrent, $slidesOut]) {
-        $dom = renderPage($page);
+        $dom = publicPageDom(renderPublicPage($page));
         $headers = $dom->query('//*[@id="outer-container"]/header[@class="header"][following-sibling::*[1][self::main[@id="page-wrap"]]]');
         expectSame(1, $headers->length, "$page header before page content");
         $header = $headers->item(0);
@@ -131,9 +105,4 @@ try {
         throw new RuntimeException("$render accepted an unknown public page identity");
     }
     echo "PASS unknown public page identity\n";
-} finally {
-    set_include_path($includePath);
-    unlink("$fixture/private/environment_variables.php");
-    rmdir("$fixture/private");
-    rmdir($fixture);
-}
+});

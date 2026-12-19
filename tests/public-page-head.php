@@ -6,6 +6,8 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
+require_once __DIR__ . '/public-page-fixture.php';
+
 function expectSame($expected, $actual, string $context): void
 {
     if ($expected !== $actual) {
@@ -13,21 +15,6 @@ function expectSame($expected, $actual, string $context): void
             "$context\nExpected: " . var_export($expected, true) . "\nActual: " . var_export($actual, true)
         );
     }
-}
-
-function renderPage(string $page): DOMXPath
-{
-    ob_start();
-    try {
-        require __DIR__ . "/../$page";
-        $html = ob_get_contents();
-    } finally {
-        ob_end_clean();
-    }
-
-    $document = new DOMDocument();
-    $document->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
-    return new DOMXPath($document);
 }
 
 function inlineStyleName(DOMElement $style): string
@@ -63,22 +50,9 @@ function headOrder(DOMXPath $dom): array
     return $order;
 }
 
-$fixture = exec('mktemp -d', $output, $status);
-if ($status !== 0 || $fixture === '') {
-    throw new RuntimeException('Could not create the public head fixture directory');
-}
-$includePath = get_include_path();
-
 // Quotes and an ampersand exercise the href attribute boundary.
 $domain = 'head-fixture.test" data-fixture="quoted&domain';
-try {
-    mkdir("$fixture/private");
-    file_put_contents(
-        "$fixture/private/environment_variables.php",
-        "<?php defined('DOMAIN') || define('DOMAIN', " . var_export($domain, true) . ');'
-    );
-    set_include_path($fixture . PATH_SEPARATOR . $includePath);
-
+withPublicPageFixture($domain, static function () use ($domain): void {
     $about = "link prefetch https://$domain/page-about.js";
     $work = "link prefetch https://$domain/page-work.js";
     $contact = "link prefetch https://$domain/page-contact.js";
@@ -126,7 +100,7 @@ try {
     ];
 
     foreach ($pages as $page => [$title, $lateOrder, $lateStyleRepeats, $compatibilityAttribute]) {
-        $dom = renderPage($page);
+        $dom = publicPageDom(renderPublicPage($page));
         expectSame("$title | Coach's Call", $dom->evaluate('normalize-space(/html/head/title)'), "$page title");
         expectSame([...$sharedOrder, ...$lateOrder, 'link stylesheet /assets/cc-fixes.css'], headOrder($dom), "$page head order");
 
@@ -164,9 +138,4 @@ try {
     expectSame(true, $rejected, 'Unknown Public page identity is rejected');
     expectSame('', $markup, 'Unknown Public page identity emits no markup');
     echo "PASS unknown public page identity\n";
-} finally {
-    set_include_path($includePath);
-    unlink("$fixture/private/environment_variables.php");
-    rmdir("$fixture/private");
-    rmdir($fixture);
-}
+});

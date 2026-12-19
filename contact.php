@@ -2,27 +2,10 @@
 require 'private/environment_variables.php';
 require_once __DIR__ . '/private/content.php';
 $pageText = new EditablePageText();
-require_once __DIR__ . '/private/public-page-head.php';
-require_once __DIR__ . '/partials/public-navigation.php';
+require_once __DIR__ . '/private/public-page-layout.php';
 
-$publicPage = PublicPage::CONTACT;
-?>
-<!DOCTYPE html>
-<!-- saved from url=(0030)https://<?php echo DOMAIN; ?>/contact -->
-<html
-	class="wf-abolition-i4-active wf-proximanova-n3-active wf-proximanova-n4-active wf-proximanova-n6-active wf-proximanova-n7-active wf-rift-n6-active wf-active"
->
-
-<?php PublicPageHead::render($publicPage, DOMAIN); ?>
-
-<body>
-	<div id="___gatsby">
-		<div style="outline:none" tabindex="-1" id="gatsby-focus-wrapper">
-			<div id="outer-container">
-				<?php PublicNavigation::renderHeader($publicPage); ?>
-				<main id="page-wrap">
-					<div style="margin: 0px auto;">
-						<main><span class="contact-page">
+PublicPageLayout::render(PublicPage::CONTACT, static function () use ($pageText): void {
+?><span class="contact-page">
 								<div class="introRowFirstDiv"><video class="mobile-hidden" autoplay="" playsinline="">
 										<source src="/static/lights-522c0fed2c5fc78da9b69d6ca6869315.mp4"
 											type="video/mp4">
@@ -392,32 +375,5 @@ $publicPage = PublicPage::CONTACT;
 										</div>
 									</div>
 								</section>
-							</span></main>
-						<?php PublicNavigation::renderBottomBar($publicPage); ?>
-					</div>
-					<?php include __DIR__ . "/partials/footer.php"; ?>
-				</main>
-			</div>
-		</div>
-		<div id="gatsby-announcer"
-			style="position:absolute;top:0;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0, 0, 0, 0);white-space:nowrap;border:0"
-			aria-live="assertive" aria-atomic="true">Navigated to Let's start a conversation</div>
-	</div>
-
-	<script async="" src="./assets/runtime.js"></script>
-	
-	<script>
-		window.excludeGtagPaths = [/^(?:\/preview\/(?:(?!(?:\/|^)\.).)*?)$/, /^(?:\/do\-not\-track\/me\/too\/)$/];
-
-		if (!(navigator.doNotTrack == "1" || window.doNotTrack == "1")) {
-			window.dataLayer = window.dataLayer || [];
-			function gtag() { window.dataLayer && window.dataLayer.push(arguments); }
-			gtag('js', new Date());
-
-			gtag('config', 'G-9FWTXPCKKJ', { "send_page_view": false });
-		}
-	</script>
-
-</body>
-
-</html>
+							</span><?php
+});
