@@ -6,23 +6,14 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
+require_once __DIR__ . '/public-page-fixture.php';
+
 function expectSame($expected, $actual, string $context): void
 {
     if ($expected !== $actual) {
         throw new RuntimeException(
             "$context\nExpected: " . var_export($expected, true) . "\nActual: " . var_export($actual, true)
         );
-    }
-}
-
-function renderPage(string $page): string
-{
-    ob_start();
-    try {
-        require __DIR__ . "/../$page";
-        return ob_get_contents();
-    } finally {
-        ob_end_clean();
     }
 }
 
@@ -46,25 +37,15 @@ gtag('config', 'G-9FWTXPCKKJ', { "send_page_view": false });
 }
 JS;
 
-$fixture = exec('mktemp -d', $output, $status);
-if ($status !== 0 || $fixture === '') {
-    throw new RuntimeException('Could not create the public layout fixture directory');
-}
-$includePath = get_include_path();
-
-try {
-    mkdir("$fixture/private");
-    file_put_contents("$fixture/private/environment_variables.php", "<?php defined('DOMAIN') || define('DOMAIN', 'layout-fixture.test');");
-    set_include_path($fixture . PATH_SEPARATOR . $includePath);
-
+withPublicPageFixture('layout-fixture.test', static function () use ($pages, $analytics): void {
     foreach ($pages as $page => [$hasDoctype, $savedOrigin, $announcement]) {
-        $html = renderPage($page);
-        expectSame($hasDoctype, preg_match('/^\s*<!DOCTYPE html>/', $html) === 1, "$page document mode");
+        $html = renderPublicPage($page);
+        // Inspect the raw preamble because DOMDocument can synthesize a doctype.
+        preg_match('/\A(?:\xEF\xBB\xBF)?\s*(?:(?><!--.*?-->)\s*)*<!doctype\b([^>]*)>/is', $html, $doctype);
+        expectSame($hasDoctype ? 'html' : null, isset($doctype[1]) ? strtolower(trim($doctype[1])) : null, "$page document mode");
         expectSame(true, str_contains($html, "<!-- saved from url=$savedOrigin -->"), "$page saved-origin comment");
 
-        $document = new DOMDocument();
-        $document->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
-        $dom = new DOMXPath($document);
+        $dom = publicPageDom($html);
         $classes = $page === 'index.php'
             ? 'wf-proximanova-n7-active wf-proximanova-n6-active wf-proximanova-n4-active wf-proximanova-n3-active wf-abolition-i4-active wf-rift-n6-active wf-active'
             : 'wf-abolition-i4-active wf-proximanova-n3-active wf-proximanova-n4-active wf-proximanova-n6-active wf-proximanova-n7-active wf-rift-n6-active wf-active';
@@ -96,9 +77,4 @@ try {
     }
 
     echo "PASS Public page layout on all six routes\n";
-} finally {
-    set_include_path($includePath);
-    unlink("$fixture/private/environment_variables.php");
-    rmdir("$fixture/private");
-    rmdir($fixture);
-}
+});
