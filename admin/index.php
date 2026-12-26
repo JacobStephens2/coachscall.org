@@ -21,19 +21,18 @@ $accounts = new EditorAccounts();
 $minPasswordLength = EditorAccounts::MIN_PASSWORD_LENGTH;
 
 /* ---------- session ---------- */
-$https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-    || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+/* Use https, as the public pages do, rather than this request's scheme. */
 session_set_cookie_params([
     'lifetime' => 0,
     'path'     => '/admin',
     'httponly' => true,
     'samesite' => 'Lax',
-    'secure'   => $https,
+    'secure'   => true,
 ]);
 session_name('cc_admin_sess');
 session_start();
 
-$BASEURL = ($https ? 'https' : 'http') . '://'
+$BASEURL = 'https://'
          . (defined('DOMAIN') ? DOMAIN : ($_SERVER['HTTP_HOST'] ?? '')) . '/admin/';
 
 /* ---------- helpers ---------- */
