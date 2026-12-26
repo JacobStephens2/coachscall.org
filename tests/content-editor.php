@@ -97,6 +97,109 @@ function sessionCookie(array $headers): string
     return explode(';', $headers['set-cookie'], 2)[0];
 }
 
+function sessionCookieAttributes(array $headers): array
+{
+    $parts = array_map('trim', explode(';', $headers['set-cookie'] ?? ''));
+    array_shift($parts);
+    return $parts;
+}
+
+function installEditorMailer(string $site, string $outbox): void
+{
+    $vendor = "$site/email/vendor";
+    mkdir($vendor, 0700, true);
+    file_put_contents("$vendor/autoload.php", "<?php\nrequire __DIR__ . '/PHPMailer.php';\n");
+    $record = var_export($outbox, true);
+    file_put_contents("$vendor/PHPMailer.php", <<<PHP
+<?php
+
+namespace PHPMailer\\PHPMailer;
+
+class PHPMailer
+{
+    public string \$CharSet = '';
+    public string \$Encoding = '';
+    public string \$Host = '';
+    public bool \$SMTPAuth = false;
+    public string \$Username = '';
+    public string \$Password = '';
+    public string \$SMTPSecure = '';
+    public int \$Port = 0;
+    public string \$Subject = '';
+    public string \$Body = '';
+
+    public function __construct(bool \$exceptions = true)
+    {
+    }
+
+    public function isSMTP(): void
+    {
+    }
+
+    public function setFrom(string \$address, string \$name = ''): void
+    {
+    }
+
+    public function addAddress(string \$address): void
+    {
+    }
+
+    public function send(): bool
+    {
+        file_put_contents($record, json_encode([
+            'subject' => \$this->Subject,
+            'body' => \$this->Body,
+        ], JSON_THROW_ON_ERROR) . "\\n", FILE_APPEND | LOCK_EX);
+        return true;
+    }
+}
+
+PHP
+    );
+    file_put_contents("$site/private/environment_variables.php", <<<'PHP'
+<?php
+
+define('DOMAIN', 'editor-fixture.test');
+define('SMTP_HOST', 'mail.editor-fixture.test');
+define('SMTP_USER', 'editor');
+define('SMTP_PASS', 'editor-secret');
+define('SMTP_ENCRYPTION', '');
+define('SMTP_PORT', 25);
+define('SMTP_FROM_EMAIL', 'editor@editor-fixture.test');
+define('SMTP_FROM_NAME', "Coach's Call");
+
+PHP
+    );
+}
+
+function editorMailBody(string $outbox, int $index): string
+{
+    $lines = file($outbox, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if ($lines === false || !isset($lines[$index])) {
+        throw new RuntimeException('Editor account email was not sent');
+    }
+    $message = json_decode($lines[$index], true, 512, JSON_THROW_ON_ERROR);
+    return $message['body'];
+}
+
+function expectPublicEditorLink(string $body, string $query): void
+{
+    $link = '';
+    foreach (explode("\n", $body) as $line) {
+        if (str_contains($line, "/admin/?$query=")) {
+            $link = $line;
+            break;
+        }
+    }
+    expectSame('https', parse_url($link, PHP_URL_SCHEME), "Editor account $query link uses the public https origin");
+    expectSame('editor-fixture.test', parse_url($link, PHP_URL_HOST), "Editor account $query link uses the public host");
+    expectSame('/admin/', parse_url($link, PHP_URL_PATH), "Editor account $query link path");
+    expectSame(null, parse_url($link, PHP_URL_PORT), "Editor account $query link omits the request port");
+    $token = substr((string) parse_url($link, PHP_URL_QUERY), strlen("$query="));
+    expectSame(1, preg_match('/^[0-9a-f]{64}$/', $token), "Editor account $query link token");
+    expectSame(false, str_contains($body, 'http://'), "Editor account $query email does not use http");
+}
+
 $root = dirname(__DIR__);
 $fixture = exec('mktemp -d', $output, $status);
 if ($status !== 0 || $fixture === '') {
@@ -180,6 +283,7 @@ PHP
 
     [$status, $headers, $body] = request($admin);
     expectSame(200, $status, 'sign-in page');
+    expectSame(true, in_array('secure', array_map('strtolower', sessionCookieAttributes($headers)), true), 'Content Editor session cookie is Secure when the request is plain HTTP');
     $cookie = sessionCookie($headers);
     $csrf = pageDom($body)->evaluate('string(//input[@name="csrf"]/@value)');
     $save = ['action' => 'save', 'csrf' => $csrf, 'f' => ['home.hero.heading' => 'Unexpected save']];
@@ -318,6 +422,20 @@ PHP
     expectSame(302, $status, 'invitation with unavailable mail redirects');
     [, , $body] = request($admin, null, $cookie);
     expectSame('Invite created, but the email could not be sent. Please check the email settings.', flashText($body, 'err'), 'invitation mail failure flash');
+
+    $outbox = "$fixture/editor-mail.jsonl";
+    installEditorMailer($site, $outbox);
+    $linkEditor = 'link@example.test';
+    [$status] = request($admin, ['invite_email' => $linkEditor] + accountForm($body, 'invite'), $cookie);
+    expectSame(302, $status, 'invitation redirects once mail can be sent');
+    [, , $body] = request($admin, null, $cookie);
+    expectSame("Invite sent to $linkEditor.", flashText($body), 'invite email is handed to the mailer');
+    expectPublicEditorLink(editorMailBody($outbox, 0), 'invite');
+    $csrf = pageDom($body)->evaluate('string(//input[@name="csrf"]/@value)');
+    [$status] = request($admin, ['action' => 'reset_request', 'email' => $email, 'csrf' => $csrf], $cookie);
+    expectSame(302, $status, 'password-reset request redirects once mail can be sent');
+    expectPublicEditorLink(editorMailBody($outbox, 1), 'reset');
+    echo "PASS Content Editor session cookie and account links use the public https origin\n";
 
     [, $guestHeaders, $body] = request("$admin?invite=fixture-invite&reset=fixture-reset&forgot=1");
     $guestCookie = sessionCookie($guestHeaders);
