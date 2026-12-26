@@ -13,6 +13,9 @@ The HTML head rendered by a public page, including its title, metadata, resource
 **Public page layout**
 The document structure shared by the public pages that places the Public page head, Public navigation, page content, footer, announcer, and body scripts.
 
+**Public page crest**
+The shield displayed beside the introductory text on Home, About, Work and Contact and beside the editable tagline on all six public pages.
+
 **Editable page text**
 Copy that a signed-in editor can change in the Content Editor and that public pages display, using the built-in wording when an override is absent.
 

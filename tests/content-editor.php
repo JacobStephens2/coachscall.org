@@ -44,6 +44,18 @@ function pageDom(string $html): DOMXPath
     return new DOMXPath($document);
 }
 
+function checkPublicTagline(string $url, string $path, string $tagline): DOMXPath
+{
+    [$status, , $body] = request($url . $path);
+    expectSame(200, $status, "$path public render");
+    $page = pageDom($body);
+    $paragraph = '//p[@class="subhead tagline"]';
+    expectSame(1, $page->query($paragraph)->length, "$path one footer tagline");
+    expectSame($tagline, $page->evaluate("string($paragraph)"), "$path literal footer tagline");
+    expectSame(1, substr_count($body, htmlspecialchars($tagline, ENT_QUOTES, 'UTF-8')), "$path escaped tagline occurs once");
+    return $page;
+}
+
 function formFields(DOMXPath $page): array
 {
     $fields = [];
@@ -104,7 +116,7 @@ try {
         '/contact-success' => 'contact-success.php', '/contact-failure' => 'contact-failure.php'];
     $phpFiles = [
         ...array_values($routes),
-        'admin/index.php', 'partials/footer.php', 'partials/public-navigation.php',
+        'admin/index.php', 'partials/footer.php', 'partials/public-navigation.php', 'partials/public-page-crest.php',
         'private/content.php', 'private/content_fields.php', 'private/atomic_write.php', 'private/editor_accounts.php',
         'private/public-page.php', 'private/public-page-head.php', 'private/public-page-layout.php',
         'private/public-page-head/gatsby-common.php',
@@ -191,6 +203,10 @@ PHP
     expectSame(1, $editor->query('//textarea[@name="f[about.hero.heading]" and @rows="3"]')->length, 'About textarea kind');
     expectSame('— Shown on the contact page and used for the tap-to-call link.', $editor->evaluate('normalize-space(//label[input[@name="f[contact.phone]"]]//span[@class="help"])'), 'phone help');
 
+    foreach (array_keys($routes) as $path) {
+        checkPublicTagline($url, $path, 'Glorifying God and Experiencing Joy Through Sports');
+    }
+
     $phone = '555.0100" data-fixture="phone';
     $tagline = 'Fixture tagline & <sport>';
     $save['f'] = [
@@ -214,11 +230,8 @@ PHP
     expectSame($phone, $current['f']['contact.phone'], 'saved editor phone');
 
     $public = [];
-    foreach ($routes as $path => $file) {
-        [$status, , $body] = request($url . $path);
-        expectSame(200, $status, "$path public render");
-        $public[$path] = pageDom($body);
-        expectSame($tagline, $public[$path]->evaluate('string(//p[@class="subhead tagline"])'), "$path edited footer tagline");
+    foreach (array_keys($routes) as $path) {
+        $public[$path] = checkPublicTagline($url, $path, $tagline);
     }
     expectSame('A <coach> & friends', $public['/']->evaluate('string(//h1)'), 'public heading is escaped');
     $about = $public['/about'];
