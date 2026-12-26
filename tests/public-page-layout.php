@@ -17,6 +17,49 @@ function expectSame($expected, $actual, string $context): void
     }
 }
 
+function checkPageCrests(DOMXPath $dom, string $content, string $page): void
+{
+    $container = match ($page) {
+        'index.php' => "$content/span[@id='homepage']",
+        'contact.php' => "$content/span[@class='contact-page']",
+        default => $content,
+    };
+    $messages = [
+        'contact-success.php' => 'Your message was sent',
+        'contact-failure.php' => 'Your message was not sent.',
+    ];
+    $isResult = isset($messages[$page]);
+    if ($isResult) {
+        expectSame(true, str_starts_with($dom->evaluate("string($content//h1)"), $messages[$page]), "$page result message");
+    } else {
+        $intro = "$container//div[@class='introRow row']/div[@class='order-lg-2 intro-row-crest col-xl-3 col-lg-4 col-md-12']";
+        $text = "$intro/following-sibling::*[1][@class='order-lg-1 introText col-lg-8']";
+        expectSame(1, $dom->query("$text/h1")->length, "$page intro crest immediately before the heading column");
+        expectSame(1, $dom->query("$intro/svg[@id='Crest']")->length, "$page intro crest");
+    }
+
+    $section = "$container/*[last()][self::section and @class='dark-blue-section one-col-section tagline-section']";
+    $row = "$section/div[@class='tagline-container container']/div[@class='tagline-row row']";
+    $copy = "$row/*[1][@class='tagline-col col-xxl-7 col-md-9 col-sm-9 col-8']";
+    $crest = "$row/*[2][@class='justify-end contact-section-crest-col col-xxl-5 col-md-2 col-sm-3 col-4']";
+    expectSame(1, $dom->query("//section[contains(@class, 'tagline-section')]")->length, "$page one tagline section");
+    expectSame(1, $dom->query("$copy/p[@class='subhead tagline']")->length, "$page ends with tagline text");
+    expectSame(1, $dom->query("$crest/svg[@id='Crest']")->length, "$page crest beside tagline");
+
+    $crests = $dom->query("$content//svg[@id='Crest']");
+    expectSame($isResult ? 1 : 2, $crests->length, "$page content crest count");
+    foreach ($crests as $svg) {
+        expectSame('0 0 199.77 257.3', $svg->getAttribute('viewbox'), "$page crest view box");
+        expectSame(1, $dom->query("defs/clippath[@id='clip-path']/path", $svg)->length, "$page crest clip path");
+        $style = preg_replace('/\s+/', '', $dom->evaluate('string(defs/style)', $svg));
+        expectSame(true, str_contains($style, '.cls-8{clip-path:url(#clip-path);'), "$page crest clipping rule");
+        expectSame(5, $dom->query("path[@d]", $svg)->length, "$page shield and lettering");
+        expectSame(3, $dom->query("polygon[@class='cls-4']", $svg)->length, "$page stars above shield");
+        expectSame(6, $dom->query("g[@class='cls-8']/polygon", $svg)->length, "$page clipped stripes");
+        expectSame(1, $dom->query("polygon[@class='cls-10']", $svg)->length, "$page crest star");
+    }
+}
+
 $pages = [
     'index.php' => [false, '(0023)https://layout-fixture.test/', ''],
     'about.php' => [true, '(0028)https://layout-fixture.test/about', "Navigated to Game day is a call to\u{00A0}worship"],
@@ -58,6 +101,7 @@ withPublicPageFixture('layout-fixture.test', static function () use ($pages, $an
         $centered = "$wrap/*[1][self::div and @style='margin: 0px auto;']";
         $content = "$centered/*[1][self::main]";
         expectSame(1, $dom->query("$content//h1")->length, "$page content inside the centered Gatsby layout");
+        checkPageCrests($dom, $content, $page);
         expectSame(1, $dom->query("$content/following-sibling::*[1][@id='animated-example']")->length, "$page bottom bar immediately follows content");
         expectSame(1, $dom->query("$centered/following-sibling::*[1][self::section and @class='one-col-section footer-section']/footer[@class='footer']")->length, "$page footer after the centered container inside page-wrap");
 
