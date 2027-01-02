@@ -4,35 +4,11 @@ require_once __DIR__ . '/private/content.php';
 $pageText = new EditablePageText();
 require_once __DIR__ . '/private/public-page-layout.php';
 require_once __DIR__ . '/partials/public-page-crest.php';
+require_once __DIR__ . '/partials/public-page-introduction.php';
 
 PublicPageLayout::render(PublicPage::CONTACT, static function () use ($pageText): void {
 ?><span class="contact-page">
-								<div class="introRowFirstDiv"><video class="mobile-hidden" autoplay="" playsinline="">
-										<source src="/static/lights-522c0fed2c5fc78da9b69d6ca6869315.mp4"
-											type="video/mp4">
-									</video>
-									<div data-gatsby-image-wrapper=""
-										class="gatsby-image-wrapper gatsby-image-wrapper-constrained desktop-hidden darken intro-row-image">
-										<div style="max-width: 1338px; display: block;"><img alt="" role="presentation"
-												aria-hidden="true"
-												src="data:image/svg+xml;charset=utf-8,%3Csvg height=&#39;750&#39; width=&#39;1338&#39; xmlns=&#39;http://www.w3.org/2000/svg&#39; version=&#39;1.1&#39;%3E%3C/svg%3E"
-												style="max-width: 100%; display: block; position: static;"></div>
-									</div>
-									<div class="videoBackground">
-										<div class="container">
-											<div class="introRow row">
-												<?php PublicPageCrest::renderIntro(); ?>
-												<div class="order-lg-1 introText col-lg-8">
-													<h1><?= $pageText->escapedText('contact.hero.heading') ?></h1>
-													<p class="subhead"><?= $pageText->escapedText('contact.hero.subhead') ?></p>
-													<p class="intro-body"></p><a
-														href="mailto:john@<?php echo DOMAIN; ?>"><button type="button"
-															class="btn btn-primary">EMAIL JOHN</button></a>
-												</div>
-											</div>
-										</div>
-									</div>
-								</div>
+								<?php PublicPageIntroduction::render(PublicPage::CONTACT, $pageText); ?>
 								<div class="contact-container container"><a id="contact-form" class="anchor"></a>
 									<form action="https://<?php echo DOMAIN; ?>/email/send_email" method="POST">
 										<h2 style="margin-bottom: 16px;"><?= $pageText->escapedText('contact.contactjohn.heading') ?></h2>

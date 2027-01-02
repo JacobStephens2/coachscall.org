@@ -4,35 +4,11 @@ require_once __DIR__ . '/private/content.php';
 $pageText = new EditablePageText();
 require_once __DIR__ . '/private/public-page-layout.php';
 require_once __DIR__ . '/partials/public-page-crest.php';
+require_once __DIR__ . '/partials/public-page-introduction.php';
 
 PublicPageLayout::render(PublicPage::WORK, static function () use ($pageText): void {
 ?>
-
-							<div class="introRowFirstDiv"><span><video class="mobile-hidden" autoplay="" playsinline="">
-										<source src="/static/net-65pct-64fd34f01de561af7d0f06930c9336da.mp4"
-											type="video/mp4">
-									</video>
-									<div data-gatsby-image-wrapper=""
-										class="gatsby-image-wrapper gatsby-image-wrapper-constrained desktop-hidden darken intro-row-image">
-										<div style="max-width: 1332px; display: block;"><img alt="" role="presentation"
-												aria-hidden="true"
-												src="data:image/svg+xml;charset=utf-8,%3Csvg height=&#39;750&#39; width=&#39;1332&#39; xmlns=&#39;http://www.w3.org/2000/svg&#39; version=&#39;1.1&#39;%3E%3C/svg%3E"
-												style="max-width: 100%; display: block; position: static;"></div>
-									</div>
-								</span>
-								<div class="videoBackground">
-									<div class="container">
-										<div class="introRow row">
-											<?php PublicPageCrest::renderIntro(); ?>
-											<div class="order-lg-1 introText col-lg-8">
-												<h1><?= $pageText->lineBreakHtml('work.hero.heading') ?></h1>
-												<p class="subhead"><?= $pageText->escapedText('work.hero.subhead') ?></p>
-												<p class="intro-body"></p>
-											</div>
-										</div>
-									</div>
-								</div>
-							</div>
+							<?php PublicPageIntroduction::render(PublicPage::WORK, $pageText); ?>
 							<div class="work-container"><span><a id="seminars-and-workshops" class="anchor"></a>
 									<section class="work-area">
 										<h2><?= $pageText->escapedText('work.seminars.heading') ?></h2>
