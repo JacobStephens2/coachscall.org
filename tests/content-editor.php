@@ -215,6 +215,16 @@ define('SMTP_FROM_NAME', "Coach's Call");
 PHP;
 }
 
+function editorEnvironment(bool $defineDomain, string $domain = ''): string
+{
+    $line = '';
+    if ($defineDomain) {
+        $exported = var_export($domain, true);
+        $line = "define('DOMAIN', $exported);\n";
+    }
+    return "<?php\n\n" . $line . editorSmtpDefines();
+}
+
 /** @param callable(string, string): void $test */
 function withEditorMailFixture(string $environment, callable $test): void
 {
@@ -294,6 +304,45 @@ PHP
     }
 }
 
+function expectAccountEmailSkippedWithoutDomain(string $action): void
+{
+    $acknowledgment = 'If that email matches an editor account, a password-reset link has been sent. Please check your inbox.';
+    $mailFailure = 'Invite created, but the email could not be sent. Please check the email settings.';
+    foreach ([
+        'without DOMAIN' => editorEnvironment(false),
+        'with an empty DOMAIN' => editorEnvironment(true, ''),
+    ] as $label => $environment) {
+        withEditorMailFixture($environment, function (string $admin, string $outbox) use ($action, $label, $acknowledgment, $mailFailure): void {
+            if ($action === 'reset') {
+                [, $headers, $body] = request("$admin?forgot=1");
+                $cookie = sessionCookie($headers);
+                $forgot = ['email' => 'editor@example.test'] + accountForm($body, 'reset_request');
+                [$status, $headers] = request($admin, $forgot, $cookie, ['Host: attacker.example']);
+                expectSame(302, $status, "reset request $label redirects");
+                expectSame('/admin/', $headers['location'], "reset request $label strips query");
+                [, , $body] = request($admin, null, $cookie);
+                expectSame($acknowledgment, flashText($body), "reset request $label keeps the generic acknowledgment");
+                expectSame('', editorMailText($outbox), "reset request $label does not send email");
+                return;
+            }
+
+            [, $headers, $body] = request($admin);
+            $cookie = sessionCookie($headers);
+            $login = ['email' => 'editor@example.test', 'password' => 'fixture-password'] + accountForm($body, 'login');
+            [$status, $headers] = request($admin, $login, $cookie);
+            expectSame(302, $status, "editor signs in before an invitation $label");
+            $cookie = sessionCookie($headers);
+            [, , $body] = request($admin, null, $cookie);
+            $invite = ['invite_email' => 'guest@example.test'] + accountForm($body, 'invite');
+            [$status] = request($admin, $invite, $cookie, ['Host: attacker.example']);
+            expectSame(302, $status, "invitation $label redirects");
+            [, , $body] = request($admin, null, $cookie);
+            expectSame('', editorMailText($outbox), "invitation $label does not send email");
+            expectSame($mailFailure, flashText($body, 'err'), "invitation $label reports that the email was not sent");
+        });
+    }
+}
+
 function expectPublicEditorLink(string $body, string $query): void
 {
     $link = '';
@@ -348,20 +397,7 @@ try {
     }
     // admin/index.php include_once's this file, so later writes are not loaded.
     // SMTP is present from the first request; mail still fails until the autoload exists.
-    file_put_contents("$site/private/environment_variables.php", <<<'PHP'
-<?php
-
-define('DOMAIN', 'editor-fixture.test');
-define('SMTP_HOST', 'mail.editor-fixture.test');
-define('SMTP_USER', 'editor');
-define('SMTP_PASS', 'editor-secret');
-define('SMTP_ENCRYPTION', '');
-define('SMTP_PORT', 25);
-define('SMTP_FROM_EMAIL', 'editor@editor-fixture.test');
-define('SMTP_FROM_NAME', "Coach's Call");
-
-PHP
-    );
+    file_put_contents("$site/private/environment_variables.php", editorEnvironment(true, 'editor-fixture.test'));
     $password = 'fixture-password';
     $email = 'editor@example.test';
     $users = [$email => ['hash' => password_hash($password, PASSWORD_DEFAULT), 'created' => 0]];
@@ -681,66 +717,8 @@ PHP
     expectSame($competing, include $usersPath, 'competing editor record is preserved');
     echo "PASS competing first-editor setup returns to sign-in\n";
 
-    withEditorMailFixture("<?php\n" . editorSmtpDefines(), function (string $admin, string $outbox) use ($acknowledgment): void {
-        [, $headers, $body] = request("$admin?forgot=1");
-        $cookie = sessionCookie($headers);
-        $forgot = ['email' => 'editor@example.test'] + accountForm($body, 'reset_request');
-        [$status, $headers] = request($admin, $forgot, $cookie, ['Host: attacker.example']);
-        expectSame(302, $status, 'reset request without DOMAIN redirects');
-        expectSame('/admin/', $headers['location'], 'reset request without DOMAIN strips query');
-        [, , $body] = request($admin, null, $cookie);
-        expectSame($acknowledgment, flashText($body), 'reset request without DOMAIN keeps the generic acknowledgment');
-        expectSame('', editorMailText($outbox), 'reset request without DOMAIN does not send email');
-    });
-    withEditorMailFixture("<?php\ndefine('DOMAIN', '');\n" . editorSmtpDefines(), function (string $admin, string $outbox) use ($acknowledgment): void {
-        [, $headers, $body] = request("$admin?forgot=1");
-        $cookie = sessionCookie($headers);
-        $forgot = ['email' => 'editor@example.test'] + accountForm($body, 'reset_request');
-        [$status, $headers] = request($admin, $forgot, $cookie, ['Host: attacker.example']);
-        expectSame(302, $status, 'reset request with an empty DOMAIN redirects');
-        expectSame('/admin/', $headers['location'], 'reset request with an empty DOMAIN strips query');
-        [, , $body] = request($admin, null, $cookie);
-        expectSame($acknowledgment, flashText($body), 'reset request with an empty DOMAIN keeps the generic acknowledgment');
-        expectSame('', editorMailText($outbox), 'reset request with an empty DOMAIN does not send email');
-    });
-    withEditorMailFixture("<?php\n" . editorSmtpDefines(), function (string $admin, string $outbox): void {
-        [, $headers, $body] = request($admin);
-        $cookie = sessionCookie($headers);
-        $login = ['email' => 'editor@example.test', 'password' => 'fixture-password'] + accountForm($body, 'login');
-        [$status, $headers] = request($admin, $login, $cookie);
-        expectSame(302, $status, 'editor signs in before an invitation without DOMAIN');
-        $cookie = sessionCookie($headers);
-        [, , $body] = request($admin, null, $cookie);
-        $invite = ['invite_email' => 'guest@example.test'] + accountForm($body, 'invite');
-        [$status] = request($admin, $invite, $cookie, ['Host: attacker.example']);
-        expectSame(302, $status, 'invitation without DOMAIN redirects');
-        [, , $body] = request($admin, null, $cookie);
-        expectSame('', editorMailText($outbox), 'invitation without DOMAIN does not send email');
-        expectSame(
-            'Invite created, but the email could not be sent. Please check the email settings.',
-            flashText($body, 'err'),
-            'invitation without DOMAIN reports that the email was not sent'
-        );
-    });
-    withEditorMailFixture("<?php\ndefine('DOMAIN', '');\n" . editorSmtpDefines(), function (string $admin, string $outbox): void {
-        [, $headers, $body] = request($admin);
-        $cookie = sessionCookie($headers);
-        $login = ['email' => 'editor@example.test', 'password' => 'fixture-password'] + accountForm($body, 'login');
-        [$status, $headers] = request($admin, $login, $cookie);
-        expectSame(302, $status, 'editor signs in before an invitation with an empty DOMAIN');
-        $cookie = sessionCookie($headers);
-        [, , $body] = request($admin, null, $cookie);
-        $invite = ['invite_email' => 'guest@example.test'] + accountForm($body, 'invite');
-        [$status] = request($admin, $invite, $cookie, ['Host: attacker.example']);
-        expectSame(302, $status, 'invitation with an empty DOMAIN redirects');
-        [, , $body] = request($admin, null, $cookie);
-        expectSame('', editorMailText($outbox), 'invitation with an empty DOMAIN does not send email');
-        expectSame(
-            'Invite created, but the email could not be sent. Please check the email settings.',
-            flashText($body, 'err'),
-            'invitation with an empty DOMAIN reports that the email was not sent'
-        );
-    });
+    expectAccountEmailSkippedWithoutDomain('reset');
+    expectAccountEmailSkippedWithoutDomain('invite');
     echo "PASS password-reset and invitation emails require a configured DOMAIN\n";
 } finally {
     if (is_resource($server)) {
