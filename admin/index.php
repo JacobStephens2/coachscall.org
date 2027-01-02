@@ -32,11 +32,17 @@ session_set_cookie_params([
 session_name('cc_admin_sess');
 session_start();
 
-$BASEURL = 'https://'
-         . (defined('DOMAIN') ? DOMAIN : ($_SERVER['HTTP_HOST'] ?? '')) . '/admin/';
-
 /* ---------- helpers ---------- */
 function e(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+
+/** Public https origin for an editor account link. Null when DOMAIN is missing or empty. */
+function editor_account_base_url(): ?string
+{
+    if (!defined('DOMAIN') || DOMAIN === '') {
+        return null;
+    }
+    return 'https://' . DOMAIN . '/admin/';
+}
 
 /** Send mail via the site's SMTP settings (same as the contact form). */
 function send_mail(string $to, string $subject, string $body): bool
@@ -151,13 +157,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } else {
             $_SESSION['cc_reset_t'] = $now;
             $delivery = $accounts->requestReset((string)($_POST['email'] ?? ''));
-            if ($delivery !== null) {
+            $baseUrl = editor_account_base_url();
+            if ($delivery !== null && $baseUrl !== null) {
                 $token = $delivery['token'];
                 $hours = $delivery['hours'];
                 $lifetime = $hours === 1 ? '1 hour' : "$hours hours";
                 send_mail($delivery['email'], "Reset your Coach's Call password",
                     "We received a request to reset your Coach's Call content-editor password.\n\n"
-                  . "Open this link to choose a new password (it expires in {$lifetime}):\n{$BASEURL}?reset={$token}\n\n"
+                  . "Open this link to choose a new password (it expires in {$lifetime}):\n{$baseUrl}?reset={$token}\n\n"
                   . "If you didn't request this, you can safely ignore this email.");
             }
             redirect('If that email matches an editor account, a password-reset link has been sent. Please check your inbox.');
@@ -211,9 +218,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $token = $delivery['token'];
             $days = $delivery['days'];
             $lifetime = $days === 1 ? '1 day' : "$days days";
-            $sent = send_mail($em, "You're invited to edit the Coach's Call website",
+            $baseUrl = editor_account_base_url();
+            $sent = $baseUrl !== null && send_mail($em, "You're invited to edit the Coach's Call website",
                 "{$user} has invited you to help edit the Coach's Call website.\n\n"
-              . "Open this link to set your password and start editing (the link expires in {$lifetime}):\n{$BASEURL}?invite={$token}\n\n"
+              . "Open this link to set your password and start editing (the link expires in {$lifetime}):\n{$baseUrl}?invite={$token}\n\n"
               . "If you weren't expecting this, you can ignore this email.");
             if ($sent) redirect('Invite sent to ' . $em . '.');
             redirect('Invite created, but the email could not be sent. Please check the email settings.', 'err');
