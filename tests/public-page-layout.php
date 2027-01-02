@@ -17,7 +17,68 @@ function expectSame($expected, $actual, string $context): void
     }
 }
 
-function checkPageCrests(DOMXPath $dom, string $content, string $page): void
+function checkIntroMedia(DOMXPath $dom, DOMElement $intro, string $page): void
+{
+    [$source, $width] = match ($page) {
+        'index.php' => ['/static/grass-e464390b7f43825f9d07d824c7f6cfa3.mp4', 1335],
+        'about.php' => ['/static/goal-eeee281362b1b2969ef2612d7d20d822.mp4', 1333],
+        'work.php' => ['/static/net-65pct-64fd34f01de561af7d0f06930c9336da.mp4', 1332],
+        'contact.php' => ['/static/lights-522c0fed2c5fc78da9b69d6ca6869315.mp4', 1338],
+    };
+    $wrapped = in_array($page, ['about.php', 'work.php'], true);
+    $media = $wrapped ? './*[1][self::span]' : '.';
+    $video = "$media/*[1][self::video and @class='mobile-hidden' and @autoplay='' and @playsinline='']";
+    expectSame(1, $dom->query("$video/source[@type='video/mp4' and @src='$source']", $intro)->length, "$page background video");
+
+    $classes = 'gatsby-image-wrapper gatsby-image-wrapper-constrained desktop-hidden darken intro-row-image';
+    $wrapper = "$media/*[2][self::div and @data-gatsby-image-wrapper='' and @class='$classes']";
+    $image = "$wrapper/div[@style='max-width: {$width}px; display: block;']/img";
+    expectSame(1, $dom->query("{$image}[@alt='' and @role='presentation' and @aria-hidden='true']", $intro)->length, "$page decorative image");
+    expectSame('max-width: 100%; display: block; position: static;', $dom->evaluate("string($image/@style)", $intro), "$page image style");
+    $svg = "data:image/svg+xml;charset=utf-8,%3Csvg height='750' width='$width' xmlns='http://www.w3.org/2000/svg' version='1.1'%3E%3C/svg%3E";
+    expectSame($svg, $dom->evaluate("string($image/@src)", $intro), "$page mobile placeholder");
+    expectSame($wrapped ? 2 : 3, $dom->query('./*', $intro)->length, "$page media followed by grid");
+}
+
+function checkIntroduction(DOMXPath $dom, string $container, string $page): void
+{
+    $intro = $dom->query("$container/*[1][self::div and @class='introRowFirstDiv']")->item(0);
+    expectSame(true, $intro instanceof DOMElement, "$page starts with the introduction");
+    checkIntroMedia($dom, $intro, $page);
+
+    $row = "./*[last()][@class='videoBackground']/div[@class='container']/div[@class='introRow row']";
+    $crest = "$row/*[1][@class='order-lg-2 intro-row-crest col-xl-3 col-lg-4 col-md-12']";
+    $text = "$row/*[2][@class='order-lg-1 introText col-lg-8']";
+    expectSame(1, $dom->query("$crest/svg[@id='Crest']", $intro)->length, "$page intro crest before text");
+    expectSame(1, $dom->query("$text/*[1][self::h1]", $intro)->length, "$page heading first");
+    expectSame(1, $dom->query("$text/*[2][self::p and @class='subhead']", $intro)->length, "$page subheading second");
+    $body = "$text/*[3][self::p and @class='intro-body' and not(*) and not(normalize-space())]";
+    expectSame(1, $dom->query($body, $intro)->length, "$page empty body third");
+
+    if ($page === 'index.php') {
+        $description = "following-sibling::*[1][self::p and @class='screen-reader-text']";
+        expectSame('The intro section above has a video background which displays a close up panning video clip of an athletic field',
+            $dom->evaluate("normalize-space($description)", $intro), 'Home video description');
+        expectSame(1, $dom->query("$description/following-sibling::*[1][@class='home-page-main-card-row row']", $intro)->length, 'Home cards follow description');
+    }
+    if ($page === 'contact.php') {
+        $email = "$body/following-sibling::*[1][self::a and @href='mailto:john@" . DOMAIN . "']";
+        $button = "$email/button[@type='button' and @class='btn btn-primary']";
+        expectSame('EMAIL JOHN', $dom->evaluate("normalize-space($button)", $intro), 'Contact email after intro body');
+    }
+
+    $anchors = match ($page) {
+        'index.php' => ['aboutCard', 'workCard', 'contactCard'],
+        'about.php' => ['john-levis', 'mission-vision'],
+        'work.php' => ['seminars-and-workshops', 'mentoring'],
+        'contact.php' => ['contact-form', 'call'],
+    };
+    foreach ($anchors as $id) {
+        expectSame(1, $dom->query("following-sibling::*/descendant-or-self::*[@id='$id']", $intro)->length, "$page subsequent #$id");
+    }
+}
+
+function checkPageContent(DOMXPath $dom, string $content, string $page): void
 {
     $container = match ($page) {
         'index.php' => "$content/span[@id='homepage']",
@@ -29,13 +90,14 @@ function checkPageCrests(DOMXPath $dom, string $content, string $page): void
         'contact-failure.php' => 'Your message was not sent.',
     ];
     $isResult = isset($messages[$page]);
+    expectSame($isResult ? 0 : 1, $dom->query("//*[@class='introRowFirstDiv']")->length, "$page introduction count");
+    expectSame($isResult ? 0 : 1, $dom->query("//div[@class='introRow row']")->length, "$page introduction grid count");
+    expectSame($page === 'index.php' ? 1 : 0, $dom->query("//p[@class='screen-reader-text']")->length, "$page description count");
+    expectSame($page === 'contact.php' ? 1 : 0, $dom->query("//button[normalize-space()='EMAIL JOHN']")->length, "$page email action count");
     if ($isResult) {
         expectSame(true, str_starts_with($dom->evaluate("string($content//h1)"), $messages[$page]), "$page result message");
     } else {
-        $intro = "$container//div[@class='introRow row']/div[@class='order-lg-2 intro-row-crest col-xl-3 col-lg-4 col-md-12']";
-        $text = "$intro/following-sibling::*[1][@class='order-lg-1 introText col-lg-8']";
-        expectSame(1, $dom->query("$text/h1")->length, "$page intro crest immediately before the heading column");
-        expectSame(1, $dom->query("$intro/svg[@id='Crest']")->length, "$page intro crest");
+        checkIntroduction($dom, $container, $page);
     }
 
     $section = "$container/*[last()][self::section and @class='dark-blue-section one-col-section tagline-section']";
@@ -101,7 +163,7 @@ withPublicPageFixture('layout-fixture.test', static function () use ($pages, $an
         $centered = "$wrap/*[1][self::div and @style='margin: 0px auto;']";
         $content = "$centered/*[1][self::main]";
         expectSame(1, $dom->query("$content//h1")->length, "$page content inside the centered Gatsby layout");
-        checkPageCrests($dom, $content, $page);
+        checkPageContent($dom, $content, $page);
         expectSame(1, $dom->query("$content/following-sibling::*[1][@id='animated-example']")->length, "$page bottom bar immediately follows content");
         expectSame(1, $dom->query("$centered/following-sibling::*[1][self::section and @class='one-col-section footer-section']/footer[@class='footer']")->length, "$page footer after the centered container inside page-wrap");
 
@@ -118,6 +180,19 @@ withPublicPageFixture('layout-fixture.test', static function () use ($pages, $an
         expectSame(2, $dom->query('/html/body/script')->length, "$page direct body script count");
         $script = $dom->evaluate("string($bootstrap)");
         expectSame($analytics, preg_replace('/^[\t ]+/m', '', trim($script)), "$page Analytics bootstrap after the runtime");
+    }
+
+    $pageText = new EditablePageText();
+    foreach ([PublicPage::CONTACT_RESULT, 'unknown'] as $identity) {
+        ob_start();
+        try {
+            PublicPageIntroduction::render($identity, $pageText);
+            throw new RuntimeException("Expected rejection of $identity");
+        } catch (InvalidArgumentException $exception) {
+            expectSame('', ob_get_contents(), "$identity rejected before output");
+        } finally {
+            ob_end_clean();
+        }
     }
 
     echo "PASS Public page layout on all six routes\n";

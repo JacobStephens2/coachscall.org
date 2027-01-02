@@ -4,42 +4,13 @@ require_once __DIR__ . '/private/content.php';
 $pageText = new EditablePageText();
 require_once __DIR__ . '/private/public-page-layout.php';
 require_once __DIR__ . '/partials/public-page-crest.php';
+require_once __DIR__ . '/partials/public-page-introduction.php';
 
 PublicPageLayout::render(PublicPage::HOME, static function () use ($pageText): void {
 ?>
 
               <span id="homepage">
-                <div class="introRowFirstDiv">
-                  <video class="mobile-hidden" autoplay="" playsinline="">
-                    <source src="/static/grass-e464390b7f43825f9d07d824c7f6cfa3.mp4" type="video/mp4">
-                    </video>
-                    <div data-gatsby-image-wrapper="" class="gatsby-image-wrapper gatsby-image-wrapper-constrained desktop-hidden darken intro-row-image">
-                      <div style="max-width: 1335px; display: block;">
-                        <img alt="" role="presentation" aria-hidden="true" src="data:image/svg+xml;charset=utf-8,%3Csvg height='750' width='1335' xmlns='http://www.w3.org/2000/svg' version='1.1'%3E%3C/svg%3E" style="max-width: 100%; display: block; position: static;">
-                      </div>
-                    </div>
-                    
-                    <div class="videoBackground">
-                      <div class="container">
-
-                        <div class="introRow row">
-
-                          <?php PublicPageCrest::renderIntro(); ?>
-
-                          <div class="order-lg-1 introText col-lg-8">
-                            <h1 ><?= $pageText->escapedText('home.hero.heading') ?></h1>
-                            <p class="subhead"><?= $pageText->escapedText('home.hero.subhead') ?></p>
-                            <p class="intro-body">
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  <p class="screen-reader-text">
-                    The intro section above has a video background which
-displays a close up panning video clip of an athletic field
-                  </p>
+                <?php PublicPageIntroduction::render(PublicPage::HOME, $pageText); ?>
                   <div class="home-page-main-card-row row">
                     <div id="aboutCard" class="card darkBackground col-lg-4">
                       <a href="https://<?php echo DOMAIN; ?>/about">

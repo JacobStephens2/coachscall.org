@@ -56,6 +56,28 @@ function checkPublicTagline(string $url, string $path, string $tagline): DOMXPat
     return $page;
 }
 
+function checkIntroductionCopy(DOMXPath $page, string $path, array $expected): void
+{
+    $key = $path === '/' ? 'home' : ltrim($path, '/');
+    $heading = str_replace("\r\n", "\n", $expected["$key.hero.heading"]);
+    $subhead = $expected["$key.hero.subhead"];
+    $column = '//div[@class="introRowFirstDiv"]//div[@class="order-lg-1 introText col-lg-8"]';
+    $title = "$column/h1";
+    $subtitle = "$column/p[@class='subhead']";
+    expectSame(1, $page->query($title)->length, "$key one introduction heading");
+    expectSame(1, $page->query($subtitle)->length, "$key one introduction subheading");
+    expectSame($heading, $page->evaluate("string($title)"), "$key literal heading");
+    expectSame($subhead, $page->evaluate("string($subtitle)"), "$key literal subheading");
+    expectSame($key === 'about' ? 'about-hero-title' : '', $page->evaluate("string($title/@class)"), "$key heading class");
+    $lines = explode("\n", $heading);
+    expectSame(count($lines) - 1, $page->query("$title/br")->length, "$key visible heading breaks");
+    foreach ($lines as $index => $line) {
+        $position = $index + 1;
+        expectSame($line, $page->evaluate("normalize-space($title/text()[$position])"), "$key heading line $position");
+    }
+    expectSame(0, $page->query("$title/*[not(self::br)] | $subtitle/*")->length, "$key copy cannot create elements");
+}
+
 function formFields(DOMXPath $page): array
 {
     $fields = [];
@@ -220,6 +242,7 @@ try {
     $phpFiles = [
         ...array_values($routes),
         'admin/index.php', 'partials/footer.php', 'partials/public-navigation.php', 'partials/public-page-crest.php',
+        'partials/public-page-introduction.php',
         'private/content.php', 'private/content_fields.php', 'private/atomic_write.php', 'private/editor_accounts.php',
         'private/public-page.php', 'private/public-page-head.php', 'private/public-page-layout.php',
         'private/public-page-head/gatsby-common.php',
@@ -307,17 +330,37 @@ PHP
     expectSame(1, $editor->query('//textarea[@name="f[about.hero.heading]" and @rows="3"]')->length, 'About textarea kind');
     expectSame('— Shown on the contact page and used for the tap-to-call link.', $editor->evaluate('normalize-space(//label[input[@name="f[contact.phone]"]]//span[@class="help"])'), 'phone help');
 
+    $defaults = [
+        'home.hero.heading' => "Deepening coach impact",
+        'home.hero.subhead' => "Through one-on-one mentoring, consulting, and seminars",
+        'about.hero.heading' => "Game day\nis a\ncall to worship",
+        'about.hero.subhead' => "John has helped over 500 athletes celebrate over 25 years",
+        'work.hero.heading' => "It's how\nyou\nplay the game",
+        'work.hero.subhead' => "And winning and losing do matter",
+        'contact.hero.heading' => "Let's start a conversation",
+        'contact.hero.subhead' => "The pursuit of God's calling in coaching",
+    ];
+    $introductions = ['/', '/about', '/work', '/contact'];
+    $defaultTagline = 'Glorifying God and Experiencing Joy Through Sports';
     foreach (array_keys($routes) as $path) {
-        checkPublicTagline($url, $path, 'Glorifying God and Experiencing Joy Through Sports');
+        $page = checkPublicTagline($url, $path, $defaultTagline);
+        if (in_array($path, $introductions, true)) {
+            checkIntroductionCopy($page, $path, $defaults);
+        }
     }
 
     $phone = '555.0100" data-fixture="phone';
     $tagline = 'Fixture tagline & <sport>';
     $save['f'] = [
         'home.hero.heading' => 'A <coach> & friends',
+        'home.hero.subhead' => 'Home <team> & friends',
         'about.hero.heading' => "First <line>\r\nSecond & final",
+        'about.hero.subhead' => 'About <John> & his story',
         'about.bio.christ' => '3 & years | <captain> | A <story> | fourth',
-        'work.hero.subhead' => 'Fixture work heading',
+        'work.hero.heading' => "Work & play\n<workshops>\nfor teams",
+        'work.hero.subhead' => 'Work <plans> & goals',
+        'contact.hero.heading' => 'Contact <John> & ask',
+        'contact.hero.subhead' => 'Contact <details> & hours',
         'contact.phone' => $phone,
         'shared.footer.tagline' => $tagline,
     ] + $save['f'];
@@ -337,15 +380,14 @@ PHP
     foreach (array_keys($routes) as $path) {
         $public[$path] = checkPublicTagline($url, $path, $tagline);
     }
-    expectSame('A <coach> & friends', $public['/']->evaluate('string(//h1)'), 'public heading is escaped');
+    foreach ($introductions as $path) {
+        checkIntroductionCopy($public[$path], $path, $save['f']);
+    }
     $about = $public['/about'];
-    expectSame("First <line>\nSecond & final", $about->evaluate('string(//h1[@class="about-hero-title"])'), 'public About heading is escaped');
-    expectSame(1, $about->query('//h1[@class="about-hero-title"]/br')->length, 'public About heading retains line break');
     $bio = '//li[b[1]="3 & years"]';
     expectSame('3 & years | <captain> | A <story> | fourth', $about->evaluate("string($bio)"), 'public bio preserves spaced pipes and escaped text');
     expectSame('<captain>', $about->evaluate("string($bio/b[2])"), 'public bio bolds the second part');
     expectSame(2, $about->query("$bio/b")->length, 'public bio bolds only the first two parts');
-    expectSame(1, $public['/work']->query('//p[@class="subhead" and .="Fixture work heading"]')->length, 'public Work subheading');
     $dial = '//a[starts-with(@href, "tel:")]';
     expectSame('tel:' . $phone, $public['/contact']->evaluate("string($dial/@href)"), 'public Contact phone attribute');
     expectSame(true, str_ends_with($public['/contact']->evaluate("string($dial)"), $phone), 'public Contact phone text');
@@ -388,10 +430,12 @@ PHP
     expectSame(302, $status, 'restoration redirects');
     [, , $body] = request($url . $headers['location'], null, $cookie);
     expectSame('Deepening coach impact', formFields(pageDom($body))['f']['home.hero.heading'], 'restored editor heading');
-    [, , $body] = request("$url/");
-    expectSame('Deepening coach impact', pageDom($body)->evaluate('string(//h1)'), 'restored public heading');
-    [, , $body] = request("$url/contact");
-    expectSame('tel:484.574.1444', pageDom($body)->evaluate("string($dial/@href)"), 'restored Contact phone attribute');
+    $restored = [];
+    foreach ($introductions as $path) {
+        $restored[$path] = checkPublicTagline($url, $path, $defaultTagline);
+        checkIntroductionCopy($restored[$path], $path, $defaults);
+    }
+    expectSame('tel:484.574.1444', $restored['/contact']->evaluate("string($dial/@href)"), 'restored Contact phone attribute');
     echo "PASS restored defaults in the Content Editor and public pages\n";
 
     [, , $dashboard] = request($admin, null, $cookie);
